@@ -1,0 +1,19 @@
+# 本地运行数据（空库/日志/备份，切勿提交业务数据）
+/data/
+/backups/
+*.db
+*.db-wal
+*.db-shm
+*.log
+*.zip
+
+# 构建产物与缓存
+/dist/
+/build/
+/__pycache__/
+*.pyc
+/webprofile/
+
+# 系统/编辑器杂项
+.DS_Store
+Thumbs.db
