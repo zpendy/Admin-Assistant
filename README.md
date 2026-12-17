@@ -69,6 +69,30 @@
 
 `src/.gitignore` 已排除 `data/`、`backups/`、`dist/`、`build/`、`__pycache__/`、`*.db`、`*.exe`；**请勿把真实业务数据或备份提交进仓库**。
 
+## 分支与改代码流程
+
+| 分支 | 用途 |
+| --- | --- |
+| `main` | 稳定可发布版，始终对应当前发布的 exe；不直接在上面改代码 |
+| `dev` | 日常开发集成分支，改动先合并到这里 |
+| `feature/xxx`、`fix/xxx` | 从 `dev` 切出的功能/修复分支，改完提 PR 回 `dev` |
+
+**改代码步骤**
+
+1. `git clone https://github.com/zpendy/Admin-Assistant.git && cd Admin-Assistant`
+2. `git checkout dev`，再切自己的分支：`git checkout -b feature/简短描述`
+3. 改 `src/` 下的代码；前端 `src/web/` 是原生 JS 无需构建，后端可 `cd src && python main.py` 直接自测
+4. `git add -A && git commit -m "改动说明"`，然后 `git push -u origin feature/简短描述`
+5. 在 GitHub 提 PR 合回 `dev`；验证通过后再由 `dev` 合并到 `main`
+6. 发版：同步 `src/app_version.py` 与 `src/version_info.txt` 的版本号 → 用 `build.spec` 打新 exe → 更新根目录 exe 与 `使用说明.txt` → 在 `main` 上打 tag（如 `v1.35`）
+
+**约定**
+
+- 版本号唯一来源是 `src/app_version.py`（`/api/version` 从这里读）；`src/version_info.txt` 只影响 exe 资源版本，两者必须同步。
+- `src/.gitignore` 已排除数据、备份与构建产物，**不要提交 `data\`、`backups\` 或任何 .db / .zip / .exe**。
+- 根目录 exe 对应 `main` 当前版本；`dev` 上的源码可能领先于 exe，属正常状态。
+- 软件本身有全局单实例锁、开机自启自检逻辑（见 `src/main.py`），调试时可用 `--no-autostart` 避免改写注册表。
+
 ## 备注
 
 软件为本地单机工具，不提供云同步与多用户协作；换电脑使用时只需拷贝 exe 与 `data\` 目录（需已安装 WebView2 Runtime）。
