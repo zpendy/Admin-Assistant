@@ -28,8 +28,9 @@
 | `使用说明.txt` | 完整使用说明与版本更新记录 |
 | `启动台账.bat` | Windows 启动脚本（带 `--no-autostart`） |
 | `行政助手_v1.34.exe` | Windows 可执行文件（v1.34，约 22MB） |
+| `src/` | 完整源码（19 个文件），供协作改进 |
 
-**不含** `data\` 及任何业务数据（费用记录、资产、附件、操作日志）；exe 为纯软件本体，下载后首次启动会自动创建全新的空库。
+**不含** `data\` 及任何业务数据（费用记录、资产、附件、操作日志）；exe 为纯软件本体，下载后首次启动会自动创建全新的空库；`src/` 同样不含任何真实数据。
 
 ## 快速开始（Windows）
 
@@ -44,6 +45,29 @@
 - **附件不在 .db 内**：软件内备份会同时生成同名 `ledger_xxx_附件.zip`，两者需一起保存；手动迁移数据时请把 `attachments` 目录一并复制。
 - 执行「数据初始化」会清空全部业务数据与附件文件，请先备份。
 - 程序带全局单实例锁，同一时间只能运行一个副本；主版与副本不能同时运行。
+
+## 协作改进（从源码构建）
+
+`src/` 是完整源码，欢迎 fork / 提 PR：
+
+| 路径 | 作用 |
+| --- | --- |
+| `src/main.py` | 入口：单实例锁、托盘、开机自启、提醒调度 |
+| `src/server.py` | 本地 HTTP API 路由（`/api/...`） |
+| `src/db.py` | SQLite 建表、业务读写、操作日志、按状态的编辑校验 |
+| `src/attachments.py` · `backup.py` · `exporter.py` · `import_assets_xls.py` | 附件、备份恢复、Excel 导出、资产导入 |
+| `src/web/` | 前端 `index.html` / `app.js` / `style.css`（原生 JS，无构建步骤） |
+| `src/assets/` | 图标与图标生成脚本 `gen_icon.py` |
+| `src/build.spec` · `version_info.txt` | PyInstaller 打包配置与 exe 版本资源 |
+| `src/app_version.py` | 版本号唯一来源，改版本时同步 `version_info.txt` |
+
+**环境**：Python 3.13，并安装 `pip install pyinstaller pywebview pystray pillow openpyxl pythonnet`；本机需已装 WebView2 Runtime。
+
+**直接跑源码**：`cd src && python main.py`。源码模式下数据与 `web/` 都从 `src/` 读取，会在 `src/data/` 自动建空库。启动参数：`--silent`（静默/开机自启）、`--no-autostart`（不改写开机自启）。
+
+**打包 exe**：`cd src && python -m PyInstaller build.spec --noconfirm --clean`，产物为 `src/dist/行政助手.exe`。
+
+`src/.gitignore` 已排除 `data/`、`backups/`、`dist/`、`build/`、`__pycache__/`、`*.db`、`*.exe`；**请勿把真实业务数据或备份提交进仓库**。
 
 ## 备注
 
