@@ -89,7 +89,7 @@
 **约定**
 
 - 版本号唯一来源是 `src/app_version.py`（`/api/version` 从这里读）；`src/version_info.txt` 只影响 exe 资源版本，两者必须同步。
-- `src/.gitignore` 已排除数据、备份与构建产物，**不要提交 `data\`、`backups\` 或任何 .db / .zip / .exe**。
+- 根目录 `.gitignore` 与 `src/.gitignore` 已排除数据、备份与构建产物，**不要提交 `data\`、`backups\` 或任何 .db / .zip**；本地 `dev` 工作区已含该忽略规则，clone 后直接可用。
 - 根目录 exe 对应 `main` 当前版本；`dev` 上的源码可能领先于 exe，属正常状态。
 - 软件本身有全局单实例锁、开机自启自检逻辑（见 `src/main.py`），调试时可用 `--no-autostart` 避免改写注册表。
 
