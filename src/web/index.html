@@ -1,0 +1,664 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>行政助手 · zpendy制作</title>
+<link rel="icon" type="image/x-icon" href="/favicon.ico">
+<link rel="icon" type="image/png" href="/ledger.png">
+<link rel="stylesheet" href="/style.css">
+</head>
+<body>
+<div class="app">
+  <aside class="sidebar">
+    <div class="logo">行政助手<small>Administrative Assistant</small></div>
+    <nav class="nav">
+      <div class="nav-item active" data-page="dashboard"><span class="ic">▦</span>看板<span class="nav-badge" id="dashBadge"></span></div>
+      <div class="nav-item" data-page="records"><span class="ic">▤</span>费用记录</div>
+      <div class="nav-item" data-page="cycle"><span class="ic">◷</span>周期付款</div>
+      <div class="nav-item" data-page="receivable"><span class="ic">↙</span>收款</div>
+      <div class="nav-item" data-page="assets"><span class="ic">▣</span>资产管理</div>
+      <div class="nav-item" data-page="report"><span class="ic">▥</span>报表</div>
+      <div class="nav-item" data-page="trash"><span class="ic">♲</span>回收站 <span class="nav-badge" id="trashBadge"></span></div>
+      <div class="nav-item" data-page="oplog"><span class="ic">☷</span>操作日志</div>
+      <div class="nav-item" data-page="settings"><span class="ic">⚙</span>设置</div>
+    </nav>
+    <div class="side-foot"><span id="footVersion"></span> · 本地存储 · 数据不联网<br><span id="dbSize">—</span><br><span class="author">zpendy制作</span></div>
+  </aside>
+
+  <div class="main">
+    <div class="topbar"><h1 id="pageTitle">看板</h1><span class="sub" id="todayText"></span></div>
+    <div class="content">
+
+      <!-- 看板 -->
+      <div class="page active" id="page-dashboard">
+        <div class="cards">
+          <div class="card"><div class="label">本月支出</div><div class="value blue" id="kpiMonth">¥0</div><div class="hint" id="kpiMonthHint">全部状态</div></div>
+          <div class="card"><div class="label">待报销</div><div class="value amber" id="kpiPending">0</div><div class="hint" id="kpiPendingAmt">¥0</div></div>
+          <div class="card"><div class="label">待回票</div><div class="value red" id="kpiInvoice">0</div><div class="hint" id="kpiInvoiceAmt">¥0</div></div>
+          <div class="card"><div class="label">报销结束</div><div class="value green" id="kpiDone">0</div><div class="hint" id="kpiDoneAmt">¥0</div></div>
+        </div>
+        <div class="section">
+          <div class="section-h"><h2>待办提醒</h2><button class="btn sm" onclick="App.go('records')">去处理 →</button></div>
+          <div class="section-b" id="todoList"></div>
+        </div>
+      </div>
+
+      <!-- 费用记录 -->
+      <div class="page" id="page-records">
+        <div class="toolbar">
+          <button class="btn primary" onclick="Record.openForm()">+ 记一笔</button>
+          <div class="field"><label>起始日期</label><input type="date" id="recFilterFrom"></div>
+          <div class="field"><label>结束日期</label><input type="date" id="recFilterTo"></div>
+          <div class="field"><label>费用类别</label><select id="recFilterCat"><option value="">全部类别</option></select></div>
+          <div class="field"><label>状态</label><select id="recFilterStatus"><option value="">全部状态</option></select></div>
+          <div class="field"><label>收款公司</label><input id="recFilterPayee" placeholder="模糊匹配"></div>
+          <div class="field"><label>关键词</label><input id="recFilterKw" placeholder="摘要/备注/明细"></div>
+          <button class="btn primary" onclick="Record.load()">筛选</button>
+          <button class="btn" onclick="Record.resetFilter()">重置</button>
+          <button class="btn" onclick="Record.exportXlsx()">导出 Excel</button>
+          <button class="btn" onclick="Columns.open('records')">列设置</button>
+        </div>
+        <!-- v1.14：筛选条件下方的列表选择页签（全部记录 / 命名列表 / 批量变更清单） -->
+        <div class="list-tabs" id="listTabs">
+          <div class="lt-row" id="listTabRow"></div>
+          <div class="lt-actions">
+            <button class="btn sm" onclick="Record.saveCurrentList()">＋ 保存当前筛选为列表</button>
+            <span class="small muted">列表保存的是筛选条件，之后符合相同条件的新记录会自动进入</span>
+          </div>
+        </div>
+        <div class="batch-bar" id="batchBar">
+          <span>已选 <b id="batchCount">0</b> 笔</span>
+          <span class="sum" id="batchSum">合计 ¥0.00</span>
+          <span style="margin-left:auto;display:flex;gap:8px;align-items:center">
+            <span class="small muted">变更为</span>
+            <select id="batchTarget" style="width:120px"></select>
+            <button class="btn primary sm" onclick="Record.applyBatch()">确认变更</button>
+            <button class="btn sm" onclick="Record.clearSelection()">取消</button>
+          </span>
+        </div>
+        <!-- v1.14：批量变更清单改为「批量变更清单」页签的内容，只记录已提交 -->
+        <div class="section bl-box" id="batchSection" style="display:none">
+          <div class="section-h">
+            <h2>批量变更清单 <span class="muted small" id="batchListCount"></span></h2>
+            <span class="small muted">仅批量变更为「已提交」时生成，清单名称 = 当时勾选的合计金额；可在清单内勾选记录标为「报销结束」，处理后该清单自动清除</span>
+          </div>
+          <div id="batchListBody"></div>
+        </div>
+        <div class="section" id="recordSection">
+          <div class="section-h"><h2>记录列表 <span class="muted small" id="recCount"></span></h2><span class="small muted">勾选多条可批量变更状态（可跨页选择）</span></div>
+          <div style="overflow:auto"><table>
+            <thead><tr><th style="width:34px"><input type="checkbox" id="checkAll" onchange="Record.toggleAll(this.checked)"></th>
+              <th>状态</th><th>费用发生日期</th><th>费用摘要</th><th>类别</th><th>收款公司</th><th class="num">金额</th><th>备注</th><th class="act">操作</th></tr></thead>
+            <tbody id="recBody"></tbody>
+          </table></div>
+          <div class="pager" id="recPager">
+            <span class="small muted">每页
+              <select id="recPageSize" onchange="Record.changePageSize(this.value)">
+                <option value="20">20</option><option value="30">30</option><option value="50">50</option>
+              </select> 条
+            </span>
+            <span class="pager-info small muted" id="recPageInfo"></span>
+            <span class="pager-btns">
+              <button class="btn sm" id="pgFirst" onclick="Record.gotoPage(1)">« 首页</button>
+              <button class="btn sm" id="pgPrev" onclick="Record.gotoPage(Record.page-1)">‹ 上一页</button>
+              <span class="pager-nums" id="recPageNums"></span>
+              <button class="btn sm" id="pgNext" onclick="Record.gotoPage(Record.page+1)">下一页 ›</button>
+              <button class="btn sm" id="pgLast" onclick="Record.gotoPage(Record.pages)">末页 »</button>
+            </span>
+          </div>
+          <div class="total-bar"><span>共 <b id="recTotalCount">0</b> 笔（以下合计为全部筛选结果）</span><span>合计 <b id="recTotalAmt">¥0.00</b></span></div>
+        </div>
+      </div>
+
+      <!-- 周期付款 -->
+      <div class="page" id="page-cycle">
+        <div class="toolbar">
+          <button class="btn primary" onclick="Reminder.openForm()">+ 添加周期任务</button>
+          <span class="small muted">房租、固定付款等周期性支出，到期在托盘提醒</span>
+        </div>
+        <div class="section">
+          <div class="section-h"><h2>周期付款任务 <span class="muted small" id="cycleCount"></span></h2></div>
+          <div class="section-b" id="cycleList"></div>
+        </div>
+      </div>
+
+      <!-- 收款（参照周期付款，不涉及费用类别） -->
+      <div class="page" id="page-receivable">
+        <div class="toolbar">
+          <button class="btn primary" onclick="Receive.openForm()">+ 添加收款合同</button>
+          <span class="small muted">房租等需要收款的合同，到期在托盘与看板提醒；收款不设费用类别</span>
+        </div>
+        <div class="section">
+          <div class="section-h"><h2>收款合同 <span class="muted small" id="rcvCount"></span></h2></div>
+          <div class="section-b" id="rcvList"></div>
+        </div>
+      </div>
+
+      <!-- 资产管理（v1.16：字段参照固定资产明细表） -->
+      <div class="page" id="page-assets">
+        <div class="toolbar">
+          <button class="btn primary" onclick="Asset.openForm()">+ 新增资产</button>
+          <button class="btn" onclick="Asset.openRule()">编码规则</button>
+          <button class="btn" onclick="Columns.open('assets')">列设置</button>
+          <div class="field"><label>状态</label><select id="asFilterStatus"><option value="">全部状态</option></select></div>
+          <div class="field"><label>关键词</label><input id="asFilterKw" placeholder="编号/名称/型号/地点/责任人"></div>
+          <button class="btn primary" onclick="Asset.load()">筛选</button>
+          <button class="btn" onclick="Asset.resetFilter()">重置</button>
+          <label class="chk-label"><input type="checkbox" id="asShowDeleted" onchange="Asset.toggleDeleted()"> 显示已删除</label>
+          <span class="small muted" id="asCount"></span>
+        </div>
+        <div class="hint-box" style="margin-bottom:12px">
+          卡片编号 <b id="asRuleText">BY + 4 位序号</b>、资产编号 <b id="asRuleText2">BY + 年份 + 4 位序号</b>，均为自动编码（新建时可手动更改），规则可在
+          <a href="javascript:void(0)" onclick="Asset.openRule()">「编码规则」</a> 中修改；卡片编号与资产编号均<b>不允许重复</b>；
+          列表按<b>卡片编号</b>升序排列。状态：未申领 / 待发放 / 已发放 / 已报废，
+          <b>只有「未申领」状态可以删除</b>。删除的资产可在「显示已删除」中恢复或彻底删除。
+        </div>
+        <div class="section">
+          <div class="section-h"><h2>资产清单</h2><span class="small muted">字段参照「导出表 所有固定资产明细」，编辑弹窗含全部字段</span></div>
+          <div style="overflow:auto"><table class="asset-table">
+            <thead><tr>
+              <th>状态</th><th>卡片编号</th><th>资产编号</th><th>固定资产名称</th><th>规格型号</th>
+              <th>单位</th><th class="num">单价</th><th>购置日期</th><th>所在地点</th><th>设备编号</th>
+              <th>责任人</th><th>报废日期</th><th>备注</th><th class="act">操作</th>
+            </tr></thead>
+            <tbody id="asBody"></tbody>
+          </table></div>
+          <div class="pager" id="asPager">
+            <span class="small muted">每页
+              <select id="asPageSize" onchange="Asset.changePageSize(this.value)">
+                <option value="20">20</option><option value="50">50</option><option value="100">100</option>
+              </select> 条
+            </span>
+            <span class="pager-info small muted" id="asPageInfo"></span>
+            <span class="pager-btns">
+              <button class="btn sm" onclick="Asset.gotoPage(Asset.page-1)">‹ 上一页</button>
+              <button class="btn sm" onclick="Asset.gotoPage(Asset.page+1)">下一页 ›</button>
+            </span>
+          </div>
+        </div>
+      </div>
+
+      <!-- 回收站（v1.12：记录 / 周期付款 / 收款 统一，可勾选批量清除） -->
+      <div class="page" id="page-trash">
+        <div class="section">
+          <div class="section-h"><h2>回收站 <span class="muted small" id="trashCount"></span></h2>
+            <span class="small muted">删除的记录、周期付款、收款合同都保留在这里，可恢复或彻底删除</span></div>
+          <div class="batch-bar show trash-tools" id="trashBar">
+            <label class="chk-label"><input type="checkbox" id="trashCheckAll" onchange="Trash.toggleAll(this.checked)"> 全选</label>
+            <span>已选 <b id="trashSelCount">0</b> 项</span>
+            <span style="margin-left:auto;display:flex;gap:8px;align-items:center;flex-wrap:wrap">
+              <button class="btn sm" id="trashRestoreBtn" onclick="Trash.restoreSelected()">恢复选中</button>
+              <button class="btn danger sm" id="trashPurgeBtn" onclick="Trash.purgeSelected()">彻底删除选中</button>
+              <button class="btn sm" id="trashPurgeAllBtn" onclick="Trash.purgeAll()">清空回收站</button>
+              <button class="btn sm" onclick="Trash.clearSelection()">取消选择</button>
+            </span>
+          </div>
+          <div style="overflow:auto"><table>
+            <thead><tr><th style="width:34px"><input type="checkbox" id="trashCheckAllHead" onchange="Trash.toggleAll(this.checked)"></th>
+              <th>类型</th><th>名称 / 摘要</th><th>说明</th><th>删除时间</th><th class="act">操作</th></tr></thead>
+            <tbody id="trashBody"></tbody>
+          </table></div>
+        </div>
+      </div>
+
+      <!-- 操作日志 -->
+      <div class="page" id="page-oplog">
+        <div class="section">
+          <div class="section-h"><h2>操作日志</h2><span class="small muted" id="opLogCount">—</span></div>
+          <div class="section-b">
+            <div class="op-filter">
+              <label>模块 <select id="opModule"><option value="">全部模块</option></select></label>
+              <label>操作 <select id="opAction"><option value="">全部操作</option></select></label>
+              <label>开始日 <input type="date" id="opFrom" data-no-ds></label>
+              <label>结束日 <input type="date" id="opTo" data-no-ds></label>
+              <label>关键字 <input type="text" id="opKeyword" placeholder="记录/字段/内容" style="width:150px"></label>
+              <button class="btn primary sm" onclick="OpLog.load()">查询</button>
+              <button class="btn sm" onclick="OpLog.resetFilter()">重置</button>
+              <button class="btn danger sm" onclick="OpLog.clearAll()">清空日志</button>
+            </div>
+            <div class="hint-box" style="margin-top:8px">
+              记录所有模块的人工数据改动：每条显示「字段名：旧值 → 新值」，同一操作的多处改动合并显示为一组。系统自动的提醒标记不计入。
+            </div>
+            <div id="opLogList" style="margin-top:10px"></div>
+          </div>
+        </div>
+      </div>
+
+      <!-- 报表 -->
+      <div class="page" id="page-report">
+        <div class="section">
+          <div class="section-h"><h2>筛选汇总</h2><span class="small muted">按起止日期、状态、费用类别、费用摘要组合筛选</span></div>
+          <div class="section-b">
+            <div class="toolbar">
+              <div class="field"><label>起始日期</label><input type="date" id="rpFrom"></div>
+              <div class="field"><label>结束日期</label><input type="date" id="rpTo"></div>
+              <div class="field"><label>报销状态</label><select id="rpStatus"><option value="">全部状态</option></select></div>
+              <div class="field"><label>费用类别</label><select id="rpCat"><option value="">全部类别</option></select></div>
+              <div class="field"><label>费用摘要</label><input type="text" id="rpSummary" placeholder="摘要关键词" style="width:120px"></div>
+              <button class="btn primary" onclick="Report.filterRun()">汇总</button>
+              <button class="btn" onclick="Report.filterReset()">重置</button>
+              <button class="btn" onclick="Report.exportFilter()">导出 Excel</button>
+            </div>
+          </div>
+          <div style="overflow:auto"><table>
+            <thead><tr><th>费用发生日期</th><th>费用摘要</th><th>费用类别</th><th>状态</th><th class="num">金额</th></tr></thead>
+            <tbody id="rpBody"></tbody>
+          </table></div>
+          <div class="total-bar"><span>共 <b id="rpCount">0</b> 笔</span><span>合计 <b id="rpTotal">¥0.00</b></span></div>
+        </div>
+        <div class="section">
+          <div class="section-h">
+            <h2>年度汇总</h2>
+            <div style="display:flex;gap:8px;align-items:center">
+              <select id="rYear" style="width:100px"></select>
+              <button class="btn" onclick="Report.exportAnnual()">导出 Excel</button>
+            </div>
+          </div>
+          <div class="section-b">
+            <div class="annual-table-wrap"><table><thead><tr><th>月份</th><th class="num">笔数</th><th class="num">金额</th></tr></thead><tbody id="annualBody"></tbody></table></div>
+            <div class="chart-duo">
+              <div class="chart-box"><div class="chart-title">月度金额柱状图</div><div id="annualChart"></div></div>
+              <div class="chart-box"><div class="chart-title">月度金额趋势</div><div id="annualTrend"></div></div>
+            </div>
+          </div>
+        </div>
+        <div class="section">
+          <div class="section-h">
+            <h2>费用类别报表</h2>
+            <div style="display:flex;gap:8px;align-items:center">
+              <select id="rCatYear" style="width:110px"><option value="all">全部年份</option></select>
+              <button class="btn" onclick="Report.exportCategory()">导出 Excel</button>
+            </div>
+          </div>
+          <div class="section-b"><table>
+            <thead><tr><th>费用类别</th><th class="num">笔数</th><th class="num">金额</th><th class="num">占比</th><th style="width:160px">分布</th></tr></thead>
+            <tbody id="catBody"></tbody>
+          </table>
+          <div class="chart-box chart-pie"><div class="chart-title">费用类别占比</div><div id="catChart"></div></div>
+          </div>
+        </div>
+        <div class="section">
+          <div class="section-h">
+            <h2>费用摘要分析</h2>
+            <div style="display:flex;gap:8px;align-items:center">
+              <span class="small muted">按摘要文字聚合，同名跨类别合并</span>
+              <button class="btn" onclick="Report.exportSummary()">导出 Excel</button>
+            </div>
+          </div>
+          <div class="section-b"><table>
+            <thead><tr><th>费用摘要</th><th class="num">笔数</th><th class="num">金额</th><th class="num">占比</th><th>最近发生日期</th><th class="num">操作</th></tr></thead>
+            <tbody id="sumBody"></tbody>
+          </table></div>
+        </div>
+      </div>
+
+      <!-- 设置 -->
+      <div class="page" id="page-settings">
+        <div class="section">
+          <div class="section-h"><h2>资产管理编码规则</h2><span class="small muted">v1.20 · 卡片编号与资产编号均可自定义前缀与开始序号</span></div>
+          <div class="section-b">
+            <div class="rule-card">
+              <div class="rule-line">卡片编号：<b id="setRulePrefix">BY</b> + <b id="setRuleDigits">4</b> 位序号，起始 <b id="setRuleStart">1</b>　·　下一个：<b id="setRuleNext">BY0001</b></div>
+              <div class="rule-line">资产编号：<b id="setRuleAssetPrefix">BY</b> + <b id="setRuleYear">2026</b> + 4 位序号，起始 <b id="setRuleAssetStart">1</b>　·　下一个：<b id="setRuleNextAsset">BY20260001</b></div>
+              <div class="muted small" style="margin-top:6px">新建资产按规则自动取号（可手动改）；已登记资产编号不受影响。开始序号若已被占用会自动顺延到不冲突的号。</div>
+              <div style="margin-top:10px"><button class="btn primary" onclick="Asset.openRule()">修改编码规则</button></div>
+            </div>
+          </div>
+        </div>
+        <div class="section">
+          <div class="section-h"><h2>常用摘要词库</h2><button class="btn sm" onclick="Settings.addWord()">+ 添加</button></div>
+          <div class="section-b">
+            <div class="word-tools">
+              <label class="chk-label"><input type="checkbox" id="wordCheckAll" onchange="Settings.toggleAllWords(this.checked)"> 全选</label>
+              <span class="small muted">已选 <b id="wordSelCount">0</b> 个</span>
+              <button class="btn danger sm" id="wordDelBtn" onclick="Settings.delSelectedWords()">删除选中</button>
+              <button class="btn sm" onclick="Settings.clearWordSelection()">取消选择</button>
+            </div>
+            <div id="wordList"></div>
+          </div>
+        </div>
+        <div class="section">
+          <div class="section-h"><h2>数据备份</h2></div>
+          <div class="section-b">
+            <div style="display:flex;gap:10px;flex-wrap:wrap;align-items:center">
+              <button class="btn" onclick="Settings.backup()">立即备份</button>
+              <button class="btn" onclick="Settings.openBackups()">打开备份目录</button>
+              <button class="btn" onclick="document.getElementById('importBackupFile').click()">导入备份</button>
+              <input type="file" id="importBackupFile" accept=".db" style="display:none" onchange="Settings.importBackup(this)">
+            </div>
+            <div class="divider"></div>
+            <div class="section-h" style="margin-top:4px"><h3 style="font-size:13px">自动备份</h3></div>
+            <div style="display:flex;gap:10px;flex-wrap:wrap;align-items:center;margin-top:6px">
+              <label><input type="checkbox" id="autoBackupOn" onchange="Settings.saveAutoBackup()"> 每天自动备份</label>
+              <label>时间 <input type="time" id="autoBackupTime" value="09:00" onchange="Settings.saveAutoBackup()"></label>
+              <span class="small muted" id="autoBackupStatus"></span>
+            </div>
+            <div class="divider"></div>
+            <div class="hint-box">
+              数据库：<span id="dbPath">—</span><br>
+              备份 retention：最多保留最近 10 份，旧的自动替换。<br>
+              自动备份：每天到设定时间自动备份一次（软件需处于运行状态）；导入备份会先用当前数据自动备份，再覆盖恢复。<br>
+              资源约束：内存 ≤ 150MB、数据库 ≤ 50MB、备份 ≤ 10 份；付款检查每 60 秒一次；开机延迟 30 秒启动。
+            </div>
+          </div>
+        </div>
+        <div class="section">
+          <div class="section-h"><h2>数据初始化</h2></div>
+          <div class="section-b">
+            <div class="hint-box">
+              清空全部业务数据（费用记录及明细、资产、周期付款、收款、变更清单、常用摘要词、类别），恢复为全新台账；保留自动备份设置、资产编码规则与列显示偏好。<br>
+              执行前会<strong>先自动生成一份带「初始化前」标记的备份</strong>，初始化后可在上方「导入备份」中选择该备份恢复。<br>
+              <strong style="color:var(--red)">此操作不可直接撤销，请确认已了解恢复方式。</strong>
+            </div>
+            <div style="margin-top:10px"><button class="btn danger" onclick="Settings.openReset()">初始化数据…</button></div>
+          </div>
+        </div>
+        <div class="section">
+          <div class="section-h"><h2>关于本软件</h2></div>
+          <div class="section-b">
+            <div class="about-box">
+              <img src="/ledger.png" alt="行政助手图标" class="about-logo">
+              <div class="about-info">
+                <div class="about-name">行政助手 <span class="about-ver" id="aboutVer"></span></div>
+                <div class="about-author">zpendy制作</div>
+                <div class="about-desc">本地存储 · 数据不联网 · 费用记录、报销状态与资产管理</div>
+              </div>
+            </div>
+          </div>
+        </div>
+      </div>
+
+    </div>
+  </div>
+</div>
+
+<!-- 记录表单 -->
+<div class="modal-mask" id="recModal">
+  <div class="modal">
+    <div class="modal-h"><h3 id="recModalTitle">记一笔</h3><button class="btn sm" onclick="Record.closeForm()">✕</button></div>
+    <div class="modal-b">
+      <div class="lock-hint" id="fLockHint" style="display:none"></div>
+      <div class="form-grid">
+        <div class="field"><label>费用发生日期</label><input type="date" id="fDate"></div>
+        <div class="field"><label>费用类别 *</label><select id="fCat"></select></div>
+        <div class="field full suggest"><label>费用摘要 *（输入自动提示常用词）</label>
+          <input id="fSummary" placeholder="如：12月加油卡充值" autocomplete="off">
+          <div class="suggest-list" id="fSuggest"></div>
+        </div>
+        <div class="field"><label>收款公司（选填）</label><input id="fPayee" placeholder="预付款按同公司勾选"></div>
+        <div class="field"><label>报销状态</label><select id="fStatus" onchange="Record.onStatusChange()"></select></div>
+        <div class="field full"><label>备注（选填）</label><textarea id="fNote"></textarea></div>
+      </div>
+      <div class="divider"></div>
+      <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:10px">
+        <b style="font-size:13px">明细</b>
+        <button class="btn sm" id="fAddDetail" onclick="Record.addDetail()">+ 添加明细</button>
+      </div>
+      <div id="fDetails"></div>
+      <div style="text-align:right;margin-top:12px;font-size:13px">明细合计：<b id="fTotal" style="color:var(--brand);font-size:16px">¥0.00</b></div>
+      <!-- v1.34：附件（点文件名用系统默认程序打开，可打开所在目录、可删除；报销结束禁删） -->
+      <div class="divider"></div>
+      <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:10px">
+        <b style="font-size:13px">附件 <span class="small muted" id="fAttCount"></span></b>
+        <label class="btn sm att-upload" id="fAttUploadLabel" style="display:none">+ 上传附件
+          <input type="file" id="fFiles" multiple style="display:none" onchange="Record.uploadFiles(this)">
+        </label>
+      </div>
+      <div class="att-list" id="fAttList"></div>
+      <!-- v1.30：本条记录的变更历史（置于底部，默认折叠） -->
+      <div class="op-history collapsed" id="hist-rec" style="display:none">
+        <div class="op-history-h" onclick="OpHistory.toggle('hist-rec')" ondblclick="OpHistory.dbl('hist-rec')" title="点击或双击展开/收起变更记录"><b>变更记录</b><span class="op-history-count" id="hist-rec-count"></span><span class="op-history-arrow">▾</span></div>
+        <div class="op-history-b" id="hist-rec-body"></div>
+      </div>
+    </div>
+    <div class="modal-f">
+      <button class="btn danger" id="fDelete" onclick="Record.deleteCurrent()" style="margin-right:auto">删除记录</button>
+      <button class="btn" onclick="Record.closeForm()">取消</button>
+      <button class="btn primary" onclick="Record.save()">保存</button>
+    </div>
+  </div>
+</div>
+
+<!-- 提醒规则表单 -->
+<div class="modal-mask" id="remModal">
+  <div class="modal" style="width:560px">
+    <div class="modal-h"><h3 id="remModalTitle">周期提醒规则</h3><button class="btn sm" onclick="Reminder.closeForm()">✕</button></div>
+    <div class="modal-b">
+      <div class="form-section">
+        <div class="form-section-h"><b>基本信息</b><span>规则名称与识别信息</span></div>
+        <div class="form-grid">
+          <div class="field full"><label>规则名称 *</label><input id="rmName" placeholder="如：房租"></div>
+          <div class="field"><label>费用类别</label><select id="rmCat"></select></div>
+          <div class="field"><label>预填摘要</label><input id="rmSummary" placeholder="点提醒记账时预填"></div>
+          <div class="field full"><label>备注（选填）</label><textarea id="rmNote" placeholder="如：合同编号、付款注意事项"></textarea></div>
+        </div>
+      </div>
+
+      <div class="form-section contract">
+        <div class="form-section-h"><b>合同有效期</b><span>选填 · 只用于「合同到期提醒」，不决定每期付款时间</span></div>
+        <div class="form-grid">
+          <div class="field"><label>合同开始日期</label><input type="date" id="rmContractStart"></div>
+          <div class="field"><label>合同到期日期</label><input type="date" id="rmContractEnd"></div>
+          <div class="field"><label>到期提醒提前天数</label><input type="number" id="rmContractAhead" min="0" max="365" value="30"></div>
+        </div>
+      </div>
+
+      <div class="form-section cycle">
+        <div class="form-section-h"><b>付款周期</b><span>决定每期何时提醒、何时预填记账金额</span></div>
+        <div class="form-grid">
+          <div class="field"><label>付款周期</label><select id="rmCycle"><option value="monthly">每月</option><option value="quarterly">每季度</option><option value="yearly">每年</option><option value="specific">设定日期（一次性）</option><option value="dates">设定日期（多次）</option></select></div>
+          <div class="field" id="rmAmountWrap"><label>付款金额（选填）</label><input type="number" id="rmAmount" step="0.01" min="0" placeholder="去记账时预填"></div>
+          <div class="field" id="rmSpecificWrap" style="display:none"><label>具体付款日期 *</label><input type="date" id="rmSpecificDate"></div>
+          <div class="field" id="rmDayWrap"><label>固定日期（几号）</label><input type="number" id="rmDay" min="1" max="31" value="1"></div>
+          <div class="field" id="rmMonthWrap" style="display:none"><label>年付月份</label><input type="number" id="rmMonth" min="1" max="12" value="1"></div>
+          <div class="field"><label>提前天数</label><input type="number" id="rmAhead" min="0" max="30" value="3"></div>
+          <div class="field full" id="rmDatesWrap" style="display:none">
+            <label>具体付款日期与金额（可多笔，去记账时按当期预填）</label>
+            <div id="rmDates"></div>
+            <button type="button" class="btn sm" style="margin-top:6px" onclick="Reminder.addDateRow()">+ 添加付款日期</button>
+          </div>
+          <div class="field full"><label><input type="checkbox" id="rmEnabled" checked> 启用此规则</label></div>
+        </div>
+      </div>
+
+      <!-- v1.30：本条规则的变更历史（置于底部，默认折叠） -->
+      <div class="op-history collapsed" id="hist-rem" style="display:none">
+        <div class="op-history-h" onclick="OpHistory.toggle('hist-rem')" ondblclick="OpHistory.dbl('hist-rem')" title="点击或双击展开/收起变更记录"><b>变更记录</b><span class="op-history-count" id="hist-rem-count"></span><span class="op-history-arrow">▾</span></div>
+        <div class="op-history-b" id="hist-rem-body"></div>
+      </div>
+    </div>
+    <div class="modal-f">
+      <button class="btn" onclick="Reminder.closeForm()">取消</button>
+      <button class="btn primary" onclick="Reminder.save()">保存</button>
+    </div>
+  </div>
+</div>
+
+<!-- 收款合同表单 -->
+<div class="modal-mask" id="rcvModal">
+  <div class="modal" style="width:560px">
+    <div class="modal-h"><h3 id="rcvModalTitle">添加收款合同</h3><button class="btn sm" onclick="Receive.closeForm()">✕</button></div>
+    <div class="modal-b">
+      <div class="form-section">
+        <div class="form-section-h"><b>基本信息</b><span>合同名称与识别信息（收款不设费用类别）</span></div>
+        <div class="form-grid">
+          <div class="field full"><label>合同 / 收款项目名称 *</label><input id="rcName" placeholder="如：A座201房租"></div>
+          <div class="field"><label>付款方 / 租户</label><input id="rcPayer" placeholder="如：某某公司"></div>
+          <div class="field"><label>预填摘要</label><input id="rcSummary" placeholder="如：12月房租收款"></div>
+          <div class="field full"><label>备注（选填）</label><textarea id="rcNote" placeholder="如：合同编号、收款账号"></textarea></div>
+        </div>
+      </div>
+
+      <div class="form-section contract">
+        <div class="form-section-h"><b>合同有效期</b><span>选填 · 只用于「合同到期提醒」，不决定每期收款时间</span></div>
+        <div class="form-grid">
+          <div class="field"><label>合同开始日期</label><input type="date" id="rcContractStart"></div>
+          <div class="field"><label>合同到期日期</label><input type="date" id="rcContractEnd"></div>
+          <div class="field"><label>到期提醒提前天数</label><input type="number" id="rcContractAhead" min="0" max="365" value="30"></div>
+        </div>
+      </div>
+
+      <div class="form-section cycle">
+        <div class="form-section-h"><b>收款周期</b><span>决定每期何时提醒、何时显示收款金额</span></div>
+        <div class="form-grid">
+          <div class="field"><label>收款周期</label><select id="rcCycle"><option value="monthly">每月</option><option value="quarterly">每季度</option><option value="yearly">每年</option><option value="specific">设定日期（一次性）</option><option value="dates">设定日期（多次）</option></select></div>
+          <div class="field" id="rcAmountWrap"><label>收款金额（选填）</label><input type="number" id="rcAmount" step="0.01" min="0" placeholder="到期提醒时显示"></div>
+          <div class="field" id="rcSpecificWrap" style="display:none"><label>具体收款日期 *</label><input type="date" id="rcSpecificDate"></div>
+          <div class="field" id="rcDayWrap"><label>固定日期（几号）</label><input type="number" id="rcDay" min="1" max="31" value="1"></div>
+          <div class="field" id="rcMonthWrap" style="display:none"><label>年收月份</label><input type="number" id="rcMonth" min="1" max="12" value="1"></div>
+          <div class="field"><label>提前天数</label><input type="number" id="rcAhead" min="0" max="30" value="3"></div>
+          <div class="field full" id="rcDatesWrap" style="display:none">
+            <label>具体收款日期与金额（可多笔）</label>
+            <div id="rcDates"></div>
+            <button type="button" class="btn sm" style="margin-top:6px" onclick="Receive.addDateRow()">+ 添加收款日期</button>
+          </div>
+          <div class="field full"><label><input type="checkbox" id="rcEnabled" checked> 启用此规则</label></div>
+        </div>
+      </div>
+
+      <!-- v1.30：本条收款合同的变更历史（置于底部，默认折叠） -->
+      <div class="op-history collapsed" id="hist-rcv" style="display:none">
+        <div class="op-history-h" onclick="OpHistory.toggle('hist-rcv')" ondblclick="OpHistory.dbl('hist-rcv')" title="点击或双击展开/收起变更记录"><b>变更记录</b><span class="op-history-count" id="hist-rcv-count"></span><span class="op-history-arrow">▾</span></div>
+        <div class="op-history-b" id="hist-rcv-body"></div>
+      </div>
+    </div>
+    <div class="modal-f">
+      <button class="btn" onclick="Receive.closeForm()">取消</button>
+      <button class="btn primary" onclick="Receive.save()">保存</button>
+    </div>
+  </div>
+</div>
+
+<!-- 资产表单（v1.16） -->
+<div class="modal-mask" id="assetModal">
+  <div class="modal" style="width:720px">
+    <div class="modal-h"><h3 id="assetModalTitle">新增资产</h3><button class="btn sm" onclick="Asset.closeForm()">✕</button></div>
+    <div class="modal-b">
+      <div class="form-section">
+        <div class="form-section-h"><b>基本信息</b><span>编号与识别信息</span></div>
+        <div class="form-grid">
+          <div class="field"><label>状态</label><select id="asStatus"></select></div>
+          <div class="field"><label>卡片编号 *（自动生成，可改）</label><input id="asCardNo" placeholder="BY0001"></div>
+          <div class="field"><label>资产编号 *（自动生成，可改）</label><input id="asAssetNo" placeholder="如 BY20260008"></div>
+          <div class="field full"><label>固定资产名称</label><input id="asName" placeholder="如 台式机"></div>
+          <div class="field"><label>规格型号</label><input id="asSpec"></div>
+          <div class="field"><label>单位</label><input id="asUnit" placeholder="台 / 套"></div>
+          <div class="field"><label>单价</label><input type="number" id="asPrice" step="0.01" min="0"></div>
+          <div class="field"><label>购置日期</label><input type="date" id="asPurchaseDate"></div>
+        </div>
+      </div>
+      <div class="form-section contract">
+        <div class="form-section-h"><b>使用与设备信息</b><span>选填 · 与原表 17 个字段一一对应</span></div>
+        <div class="form-grid">
+          <div class="field"><label>所在地点</label><input id="asLocation"></div>
+          <div class="field"><label>设备编号</label><input id="asDeviceNo"></div>
+          <div class="field"><label>责任人</label><input id="asOwner"></div>
+          <div class="field"><label>报废日期</label><input type="date" id="asScrapDate"></div>
+          <div class="field"><label>设备额定功率（W）</label><input type="number" id="asPowerRated" step="0.01" min="0"></div>
+          <div class="field"><label>设备运行功率（W）</label><input type="number" id="asPowerRunning" step="0.01" min="0"></div>
+          <div class="field"><label>额定功率（原表文本）</label><input id="asRatedText" placeholder="如 1900w"></div>
+          <div class="field"><label>运行功率（原表文本）</label><input id="asRunningText"></div>
+          <div class="field full"><label>备注</label><textarea id="asNote"></textarea></div>
+        </div>
+      </div>
+      <!-- v1.30：本条资产的变更历史（置于底部，默认折叠） -->
+      <div class="op-history collapsed" id="hist-asset" style="display:none">
+        <div class="op-history-h" onclick="OpHistory.toggle('hist-asset')" ondblclick="OpHistory.dbl('hist-asset')" title="点击或双击展开/收起变更记录"><b>变更记录</b><span class="op-history-count" id="hist-asset-count"></span><span class="op-history-arrow">▾</span></div>
+        <div class="op-history-b" id="hist-asset-body"></div>
+      </div>
+    </div>
+    <div class="modal-f">
+      <button class="btn danger" id="asDelete" onclick="Asset.deleteCurrent()" style="margin-right:auto">删除资产</button>
+      <button class="btn" onclick="Asset.closeForm()">取消</button>
+      <button class="btn primary" onclick="Asset.save()">保存</button>
+    </div>
+  </div>
+</div>
+
+<!-- 资产编码规则设置（v1.20：卡片编号 + 资产编号双规则） -->
+<div class="modal-mask" id="assetRuleModal">
+  <div class="modal" style="width:540px">
+    <div class="modal-h"><h3>资产管理编码规则</h3><button class="btn sm" onclick="Asset.closeRule()">✕</button></div>
+    <div class="modal-b">
+      <div class="form-section">
+        <div class="form-section-h"><b>卡片编号</b><span>格式：前缀 + 4 位序号</span></div>
+        <div class="form-grid">
+          <div class="field"><label>前缀 *</label><input id="rulePrefix" maxlength="8" placeholder="如 BY" autocomplete="off"></div>
+          <div class="field"><label>开始序号 *</label><input type="number" id="ruleStartNo" min="1" max="999999" step="1"></div>
+        </div>
+        <div class="rule-preview" id="ruleNextPreview">下一个卡片编号：—</div>
+      </div>
+      <div class="form-section contract">
+        <div class="form-section-h"><b>资产编号</b><span>格式：前缀 + 当年年份 + 4 位序号</span></div>
+        <div class="form-grid">
+          <div class="field"><label>前缀 *</label><input id="ruleAssetPrefix" maxlength="8" placeholder="如 BY" autocomplete="off"></div>
+          <div class="field"><label>开始序号 *</label><input type="number" id="ruleAssetStartNo" min="1" max="999999" step="1"></div>
+        </div>
+        <div class="rule-preview" id="ruleNextAssetPreview">下一个资产编号：—</div>
+      </div>
+      <div class="hint-box" style="margin-top:10px">
+        前缀可用字母、数字、汉字、下划线或短横线，最多 8 个字符；开始序号为新编号的起点（1～999999）。<br>
+        系统会避开库中已用过的编号（含已删除资产），自动顺延到不冲突的号；资产编号的年份取当前年份。<br>
+        修改规则<b>不会改动已登记资产的编号</b>，只影响之后新建资产时的自动取号。
+      </div>
+    </div>
+    <div class="modal-f"><button class="btn" onclick="Asset.closeRule()">取消</button><button class="btn primary" onclick="Asset.saveRule()">保存规则</button></div>
+  </div>
+</div>
+
+<!-- 常用词添加 -->
+<div class="modal-mask" id="wordModal">
+  <div class="modal" style="width:420px">
+    <div class="modal-h"><h3>添加常用摘要词</h3><button class="btn sm" onclick="Settings.closeWord()">✕</button></div>
+    <div class="modal-b">
+      <div class="form-grid">
+        <div class="field full"><label>摘要词</label><input id="wWord"></div>
+        <div class="field full"><label>关联费用类别</label><select id="wCat"></select></div>
+      </div>
+    </div>
+    <div class="modal-f"><button class="btn" onclick="Settings.closeWord()">取消</button><button class="btn primary" onclick="Settings.saveWord()">保存</button></div>
+  </div>
+</div>
+
+<!-- 数据初始化：二次确认弹窗 -->
+<div class="modal-mask" id="resetModal">
+  <div class="modal" style="width:480px">
+    <div class="modal-h"><h3>数据初始化</h3><button class="btn sm" onclick="Settings.closeReset()">✕</button></div>
+    <div class="modal-b">
+      <div class="hint-box">
+        将清空全部业务数据，系统设置保留。执行前会自动生成备份，备份文件带「初始化前」标记。<br>
+        初始化后请到「设置 → 数据备份 → 导入备份」选择该备份恢复。
+      </div>
+      <label class="chk-label" style="margin-top:10px"><input type="checkbox" id="resetConfirmChk" onchange="Settings.updateResetBtn()"> 我已了解上述影响与恢复方式</label>
+      <div style="margin-top:8px">请输入 <b>初始化</b> 以确认：<input type="text" id="resetConfirmText" style="width:140px" autocomplete="off" oninput="Settings.updateResetBtn()"></div>
+      <div class="small muted" id="resetResult" style="margin-top:8px"></div>
+    </div>
+    <div class="modal-f"><button class="btn" onclick="Settings.closeReset()">取消</button><button class="btn danger" id="resetGoBtn" disabled onclick="Settings.doReset()">确认初始化</button></div>
+  </div>
+</div>
+
+<!-- v1.20：列表显示字段勾选设置（费用记录 / 资产管理） -->
+<div class="modal-mask" id="columnModal">
+  <div class="modal" style="width:440px">
+    <div class="modal-h"><h3 id="columnModalTitle">列设置</h3><button class="btn sm" onclick="Columns.close()">✕</button></div>
+    <div class="modal-b">
+      <div class="col-actions">
+        <button class="btn sm" onclick="Columns.toggleAll(true)">全选</button>
+        <button class="btn sm" onclick="Columns.toggleAll(false)">全不选</button>
+        <button class="btn sm" onclick="Columns.resetDefault()">恢复默认</button>
+      </div>
+      <div id="columnCheckList" class="col-check-list"></div>
+      <div class="hint-box" style="margin-top:10px">
+        勾选的字段显示在列表中，设置只保存在本机浏览器，不影响数据。勾选框所在列与「操作」列始终显示。
+        双击列表任意一行可直接打开编辑页面。
+      </div>
+    </div>
+    <div class="modal-f"><button class="btn" onclick="Columns.close()">取消</button><button class="btn primary" onclick="Columns.save()">保存设置</button></div>
+  </div>
+</div>
+
+<div class="toast" id="toast"></div>
+<script src="/app.js"></script>
+</body>
+</html>

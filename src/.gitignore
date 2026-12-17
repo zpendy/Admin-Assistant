@@ -1,0 +1,16 @@
+# 运行时数据（不进入版本库，避免误覆盖用户记录）
+/data/
+/backups/
+*.db
+*.db-wal
+*.db-shm
+
+# 打包产物与缓存（可由源码重新生成）
+/build/
+/dist/
+/__pycache__/
+*.pyc
+*.exe
+
+# 浏览器应用模式窗口的本地配置
+/webprofile/
