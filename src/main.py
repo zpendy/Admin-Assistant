@@ -272,13 +272,27 @@ def _check_contract_bubbles(today):
                    "%s 合同有效期至 %s，%s，请确认续签或收尾" % (r["name"], ce, tail))
 
 
+def _check_record_pay_bubbles(today):
+    """v1.35：费用记录的付款提醒日期进入提前窗口后弹一次托盘气泡。
+    日期或提前天数改动会生成新 key，可重新提醒；点看板「处理」后不再提醒。"""
+    for it in db.record_pay_due_items(today):
+        if not it["in_window"] or it["notified"] or it["handled"]:
+            continue
+        db.set_record_pay_notified(it["id"], it["key"])
+        amt = " · ¥%.2f" % it["amount"] if it["amount"] else ""
+        tail = "今天到期" if it["left"] == 0 else ("还有 %d 天到期" % it["left"])
+        notify("付款提醒 · " + it["summary"],
+               "%s 应在 %s 付款（%s%s）" % (it["summary"], it["pay_due_date"], tail, amt))
+
+
 def check_reminders():
-    """每 60 秒检查一次到期的付款 / 收款 / 合同到期提醒"""
+    """每 60 秒检查一次到期的付款 / 收款 / 合同到期 / 记录级付款提醒"""
     while True:
         try:
             today = datetime.now()
             _check_rule_bubbles(today)
             _check_contract_bubbles(today)
+            _check_record_pay_bubbles(today)
         except Exception:
             traceback.print_exc()
         time.sleep(CHECK_INTERVAL)

@@ -74,6 +74,7 @@
             <span class="small muted">变更为</span>
             <select id="batchTarget" style="width:120px"></select>
             <button class="btn primary sm" onclick="Record.applyBatch()">确认变更</button>
+            <button class="btn sm" onclick="Record.openPayReminder()">设置付款提醒</button>
             <button class="btn sm" onclick="Record.clearSelection()">取消</button>
           </span>
         </div>
@@ -89,7 +90,7 @@
           <div class="section-h"><h2>记录列表 <span class="muted small" id="recCount"></span></h2><span class="small muted">勾选多条可批量变更状态（可跨页选择）</span></div>
           <div style="overflow:auto"><table>
             <thead><tr><th style="width:34px"><input type="checkbox" id="checkAll" onchange="Record.toggleAll(this.checked)"></th>
-              <th>状态</th><th>费用发生日期</th><th>费用摘要</th><th>类别</th><th>收款公司</th><th class="num">金额</th><th>备注</th><th class="act">操作</th></tr></thead>
+              <th>状态</th><th>费用发生日期</th><th>费用摘要</th><th>类别</th><th>收款公司</th><th class="num">金额</th><th>备注</th><th>付款提醒</th><th class="act">操作</th></tr></thead>
             <tbody id="recBody"></tbody>
           </table></div>
           <div class="pager" id="recPager">
@@ -388,6 +389,8 @@
         </div>
         <div class="field"><label>收款公司（选填）</label><input id="fPayee" placeholder="预付款按同公司勾选"></div>
         <div class="field"><label>报销状态</label><select id="fStatus" onchange="Record.onStatusChange()"></select></div>
+        <div class="field"><label>付款提醒日期（选填）</label><input type="date" id="fPayDue"></div>
+        <div class="field"><label>提前提醒天数</label><input type="number" id="fPayDueAhead" min="0" max="365" value="3"></div>
         <div class="field full"><label>备注（选填）</label><textarea id="fNote"></textarea></div>
       </div>
       <div class="divider"></div>
@@ -416,6 +419,26 @@
       <button class="btn danger" id="fDelete" onclick="Record.deleteCurrent()" style="margin-right:auto">删除记录</button>
       <button class="btn" onclick="Record.closeForm()">取消</button>
       <button class="btn primary" onclick="Record.save()">保存</button>
+    </div>
+  </div>
+</div>
+
+<!-- v1.35：勾选记录批量设置付款提醒日期 -->
+<div class="modal-mask" id="payDueModal">
+  <div class="modal" style="width:480px">
+    <div class="modal-h"><h3>设置付款提醒</h3><button class="btn sm" onclick="Record.closePayReminder()">✕</button></div>
+    <div class="modal-b">
+      <div class="hint-box">已勾选 <b id="pdCount">0</b> 笔记录。设定应付日期后，在「提前提醒天数」窗口内会于看板「付款提醒」显示，并弹一次托盘气泡；状态变为「报销结束」时自动清除。</div>
+      <div class="form-grid" style="margin-top:12px">
+        <div class="field"><label>付款提醒日期（应付日）</label><input type="date" id="pdDate"></div>
+        <div class="field"><label>提前提醒天数</label><input type="number" id="pdAhead" min="0" max="365" value="3"></div>
+      </div>
+      <div class="small muted" style="margin-top:10px">每笔记录只保留一个日期，重复设置会覆盖；点「清除提醒」可取消已勾选记录的提醒。</div>
+    </div>
+    <div class="modal-f">
+      <button class="btn danger" onclick="Record.clearPayReminder()" style="margin-right:auto">清除提醒</button>
+      <button class="btn" onclick="Record.closePayReminder()">取消</button>
+      <button class="btn primary" onclick="Record.savePayReminder()">保存</button>
     </div>
   </div>
 </div>

@@ -68,6 +68,8 @@ td.act{white-space:nowrap;text-align:right;}
 .badge.done{background:#dcfce7;color:#166534;}
 .badge.warn{background:#fee2e2;color:#991b1b;}
 .badge.quiet{background:#e2e8f0;color:#475569;}
+.badge.amber{background:#fef3c7;color:#92400e;}
+.paydue-cell{font-size:11px;white-space:nowrap;}
 .section-label{font-size:11px;font-weight:600;color:var(--brand);border-top:1px solid var(--line);padding-top:10px;margin-top:2px;}
 .contract-line{font-size:11px;color:var(--amber);margin-top:3px;}
 .tag{display:inline-block;padding:2px 7px;border-radius:4px;background:#f1f5f9;color:#475569;font-size:11px;}

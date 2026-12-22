@@ -26,6 +26,7 @@ var RECEIVABLES = [];
 var allRecords = [];
 var BATCHES = [];          // v1.13：批量变更清单（名称 = 当时勾选的汇总金额）
 var SAVED_LISTS = [];      // v1.14：已保存的筛选条件列表（页签）
+var RECORDPAYDUE = [];     // v1.35：记录级付款提醒（后端 get_meta 统一口径）
 
 /* ============ 分段日期输入：年(4位) → 月(2位) → 日(2位) ============
    把原生 input[type=date] 增强为「年 / 月 / 日」三段文本框：
@@ -258,6 +259,7 @@ var App = {
   applyMeta: function(meta){
     CATS=meta.categories||[]; WORDS=meta.summaryWords||[];
     REMINDERS=meta.reminders||[]; RECEIVABLES=meta.receivables||[];
+    RECORDPAYDUE=meta.recordPayDue||[];
     if(meta.status) STATUS=meta.status;
     App.updateTrashBadge(meta.trashCount||0);
     App.updateDashboardBadge(Dashboard.reminderCount());
@@ -308,7 +310,8 @@ var COLUMN_DEFS = {
     {key:'category',label:'类别',idx:5},
     {key:'payee',label:'收款公司',idx:6},
     {key:'amount',label:'金额',idx:7},
-    {key:'note',label:'备注',idx:8}
+    {key:'note',label:'备注',idx:8},
+    {key:'pay_due_date',label:'付款提醒',idx:9}
   ],
   assets: [
     {key:'status',label:'状态',idx:1},
@@ -443,6 +446,20 @@ var Dashboard = {
       if(list.length>8) body+='<div class="small muted">另有 '+(list.length-8)+' 笔…</div>';
       html += Dashboard.fold(g.key, g.label, list.length+' 笔 · '+money(amt), body);
     });
+    // v1.35：记录级付款提醒独立折叠块（默认折叠，只列进入提前窗口且未处理的）
+    var pays=(RECORDPAYDUE||[]).filter(function(it){return it.in_window && !it.handled;});
+    if(pays.length){
+      var pbody='';
+      pays.forEach(function(it){
+        var txt=it.left===0?'今天应付':('还有 '+it.left+' 天应付');
+        pbody+='<div class="todo-item"><div><div class="t1">'+esc(it.summary)+
+          ' <span class="badge amber">'+txt+'</span></div>'+
+          '<div class="t2">应付 '+it.pay_due_date+' · '+money(it.amount)+
+          ' · 提前 '+it.pay_due_ahead+' 天提醒</div></div>'+
+          '<button class="btn sm" onclick="Dashboard.handlePayDue(this,'+it.id+',\''+it.key+'\')">处理</button></div>';
+      });
+      html += Dashboard.fold('paydue','付款提醒',pays.length+' 笔',pbody);
+    }
     // 合同到期提醒也是一个独立折叠块
     var contracts = REMINDERS.map(function(r){return {r:r,kind:'周期付款',page:'cycle'};})
       .concat(RECEIVABLES.map(function(r){return {r:r,kind:'收款',page:'receivable'};}))
@@ -476,7 +493,17 @@ var Dashboard = {
         if(r.contract_end && r.contract_warn) n++;
       });
     });
+    (RECORDPAYDUE||[]).forEach(function(it){ if(it.in_window && !it.handled) n++; });
     return n;
+  },
+  // v1.35：点「处理」后该条付款提醒不再出现（日期/提前天数变更会生成新 key，可重新提醒）
+  handlePayDue: function(btn,id,key){
+    if(btn) btn.disabled=true;
+    API.post('/api/records/pay-handled',{id:id,key:key||''}).then(function(res){
+      if(!res.ok){ if(btn) btn.disabled=false; toast('处理失败，请重试',true); return; }
+      toast('已处理，不再提醒');
+      App.reloadMeta().then(function(){ Dashboard.refresh(); });
+    });
   },
   // 只把「符合提醒要求」（提前天数窗口内、未过期、未处理）的期次放进看板
   dueGroups: function(rules, label, action){
@@ -606,6 +633,17 @@ var Record = {
     if(!chk.ok){ toast(chk.error,true); return; }
     window.location.href='/api/export?type=records&'+Record.filterQs();
   },
+  /* v1.35：列表「付款提醒」列：日期 + 剩余/逾期提示 */
+  payDueCell: function(r){
+    var d=r.pay_due_date||'';
+    if(!d) return '<span class="muted">—</span>';
+    var left=Math.round((new Date(d+'T00:00:00')-new Date(todayStr()+'T00:00:00'))/86400000);
+    var ahead=Number(r.pay_due_ahead||0);
+    var txt=left<0?('逾期 '+Math.abs(left)+' 天')
+            :(left===0?'今天应付':(left<=ahead?('还有 '+left+' 天'):''));
+    return '<span class="paydue-cell">'+esc(d)+
+      (txt?' <span class="badge '+(left<0?'warn':'amber')+'">'+txt+'</span>':'')+'</span>';
+  },
   render: function(){
     var total=allRecords.length;
     Record.pages=Math.max(1,Math.ceil(total/Record.pageSize));
@@ -614,7 +652,7 @@ var Record = {
     var start=(Record.page-1)*Record.pageSize;
     var rows=allRecords.slice(start,start+Record.pageSize);
     var body=document.getElementById('recBody');
-    if(!rows.length){ body.innerHTML='<tr><td colspan="9" class="empty">没有符合条件的记录</td></tr>'; }
+    if(!rows.length){ body.innerHTML='<tr><td colspan="10" class="empty">没有符合条件的记录</td></tr>'; }
     else {
       body.innerHTML=rows.map(function(r){
         var dlines=(r.details||[]).map(function(d){return esc(d.description)+' '+money(d.amount);}).join('；');
@@ -624,6 +662,7 @@ var Record = {
           '<td><span class="tag">'+esc(r.category_name||'')+'</span></td><td>'+(esc(r.payee)||'<span class="muted">—</span>')+'</td>'+
           '<td class="num">'+money(r.amount)+'</td>'+
           '<td class="rec-note">'+(esc(r.note)||'<span class="muted">—</span>')+'</td>'+
+          '<td>'+Record.payDueCell(r)+'</td>'+
           '<td class="act"><button class="btn sm" onclick="Record.openForm('+r.id+')">编辑</button> '+
           '<button class="btn sm" onclick="Record.cycleStatus('+r.id+')">状态</button></td></tr>';
       }).join('');
@@ -729,6 +768,49 @@ var Record = {
   selectedSum: function(){
     return allRecords.filter(function(r){return Record.selected[r.id];})
       .reduce(function(a,r){return a+r.amount;},0);
+  },
+  /* ===== v1.35：勾选记录批量设置付款提醒日期 ===== */
+  openPayReminder: function(){
+    var ids=Object.keys(Record.selected).map(Number);
+    if(!ids.length){ toast('请先勾选要设置提醒的记录',true); return; }
+    document.getElementById('pdCount').textContent=ids.length;
+    var first=allRecords.find(function(r){return r.id===ids[0];});
+    DateSeg.set(document.getElementById('pdDate'), first&&first.pay_due_date?first.pay_due_date:'');
+    document.getElementById('pdAhead').value=(first&&first.pay_due_ahead!=null)?first.pay_due_ahead:3;
+    DateSeg.syncAll();
+    document.getElementById('payDueModal').classList.add('show');
+  },
+  closePayReminder: function(){
+    document.getElementById('payDueModal').classList.remove('show');
+  },
+  savePayReminder: function(){
+    DateSeg.flushAll();
+    var chk=DateSeg.check([{el:document.getElementById('pdDate'),label:'付款提醒日期',required:true}]);
+    if(!chk.ok){ toast(chk.error,true); return; }
+    var ahead=Number(document.getElementById('pdAhead').value);
+    if(!(ahead>=0&&ahead<=365)){ toast('提前提醒天数请填 0-365',true); return; }
+    Record._postPayReminder(DateSeg.read(document.getElementById('pdDate')), ahead);
+  },
+  clearPayReminder: function(){
+    var ids=Object.keys(Record.selected).map(Number);
+    if(!ids.length){ toast('请先勾选记录',true); return; }
+    if(!confirm('确认清除这 '+ids.length+' 笔记录的付款提醒？')) return;
+    Record._postPayReminder('', Number(document.getElementById('pdAhead').value)||3);
+  },
+  _postPayReminder: function(due,ahead){
+    var ids=Object.keys(Record.selected).map(Number);
+    API.post('/api/records/pay-reminder',{ids:ids,due_date:due,ahead_days:ahead}).then(function(res){
+      if(!res||res.error){ toast((res&&res.error)||'设置失败',true); return; }
+      toast(due?('已为 '+res.changed+' 笔记录设置付款提醒'):('已清除 '+res.cleared+' 笔记录的付款提醒'));
+      Record.closePayReminder();
+      Record.selected={};
+      App.reloadMeta().then(function(){
+        API.get('/api/records').then(function(rr){
+          allRecords=rr.records||[];
+          if(App.page==='records') Record.load(); else Dashboard.refresh();
+        });
+      });
+    });
   },
   /* ===== v1.14：筛选条件下方的列表选择页签 ===== */
   loadLists: function(){
@@ -971,7 +1053,7 @@ var Record = {
     var hint=document.getElementById('fLockHint');
     if(hint){
       hint.style.display=locked?'':'none';
-      hint.textContent=locked?'当前状态仅可变更「报销状态」与「备注」；如需编辑其它字段，请先把状态改为待报销或待回票。':'';
+      hint.textContent=locked?'当前状态仅可变更「报销状态」「备注」与「付款提醒」；如需编辑其它字段，请先把状态改为待报销或待回票。':'';
     }
     return locked;
   },
@@ -1087,6 +1169,8 @@ var Record = {
     document.getElementById('fSummary').value=r?r.summary:'';
     document.getElementById('fPayee').value=r?r.payee:'';
     document.getElementById('fNote').value=r?r.note:'';
+    DateSeg.set(document.getElementById('fPayDue'), r?(r.pay_due_date||''):'');
+    document.getElementById('fPayDueAhead').value=(r&&r.pay_due_ahead!=null)?r.pay_due_ahead:3;
     document.getElementById('fStatus').value=r?r.status:'pending';
     var rem=null;
     if(!r && reminderId){
@@ -1131,7 +1215,8 @@ var Record = {
   },
   save: function(){
     DateSeg.flushAll();              // 兜底：先让隐藏 input 与三段完全一致
-    var chk=DateSeg.check([{el:document.getElementById('fDate'),label:'费用发生日期',required:true}]);
+    var chk=DateSeg.check([{el:document.getElementById('fDate'),label:'费用发生日期',required:true},
+                           {el:document.getElementById('fPayDue'),label:'付款提醒日期',required:false}]);
     if(!chk.ok){ toast(chk.error,true); return; }
     var summary=document.getElementById('fSummary').value.trim();
     if(!summary){ toast('请填写费用摘要'); return; }
@@ -1147,6 +1232,8 @@ var Record = {
       payee:document.getElementById('fPayee').value.trim(),
       note:document.getElementById('fNote').value.trim(),
       status:document.getElementById('fStatus').value,
+      pay_due_date:DateSeg.read(document.getElementById('fPayDue'))||'',
+      pay_due_ahead:Number(document.getElementById('fPayDueAhead').value)||0,
       details:details
     };
     if(Record.currentId) body.id=Record.currentId;

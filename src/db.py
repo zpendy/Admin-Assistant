@@ -323,6 +323,12 @@ def init_db():
               "VALUES(1,'BY',1,'BY',1,'')")
     add_col("records", "deleted_at", "TEXT DEFAULT ''")
     c.execute("CREATE INDEX IF NOT EXISTS idx_records_deleted ON records(deleted_at)")
+    # v1.35：费用记录级付款提醒（勾选记录批量设置应付日期 + 提前天数）
+    add_col("records", "pay_due_date", "TEXT DEFAULT ''")       # 应付/付款提醒日期 YYYY-MM-DD，空=未设
+    add_col("records", "pay_due_ahead", "INTEGER DEFAULT 3")    # 提前提醒天数 0-365
+    add_col("records", "pay_due_notified", "TEXT DEFAULT ''")   # 已弹托盘气泡的 key（date-ahead）
+    add_col("records", "pay_due_handled", "TEXT DEFAULT ''")    # 已在看板点「处理」的 key
+    c.execute("CREATE INDEX IF NOT EXISTS idx_records_paydue ON records(pay_due_date)")
     # v1.12：周期付款 / 收款删除后也进回收站，旧库补列（必须先补列再建索引）
     add_col("reminders", "deleted_at", "TEXT DEFAULT ''")
     add_col("receivables", "deleted_at", "TEXT DEFAULT ''")
@@ -466,6 +472,7 @@ FIELD_LABELS = {
     "prefix": "卡片编号前缀", "start_no": "卡片编号起始序号",
     "asset_prefix": "资产编号前缀", "asset_start_no": "资产编号起始序号",
     "value": "配置值", "last_notified": "上次提醒", "last_bubbled": "上次角标",
+    "pay_due_date": "付款提醒日期", "pay_due_ahead": "提前提醒天数",
 }
 
 
@@ -823,6 +830,7 @@ def get_meta():
         "summaryWords": query("SELECT id,word,category_id,use_count FROM summary_words ORDER BY use_count DESC, word"),
         "reminders": _load_rules("reminders", "reminder_dates", today),
         "receivables": _load_rules("receivables", "receivable_dates", today),
+        "recordPayDue": record_pay_due_items(today),  # v1.35：记录级付款提醒
         "trashCount": len(list_trash()) + len(list_trash_rules()),
         "status": STATUS,
         "assetStatus": ASSET_STATUS,
@@ -918,6 +926,26 @@ def save_record(data, record_id=None):
                       int(data.get("category_id") or 0), data.get("payee", "").strip(),
                       data.get("note", "").strip(), new_status)
             details_in = data.get("details", [])
+        # v1.35：付款提醒日期/提前天数属操作属性，不受 v1.32 状态锁限制；报销结束自动清除
+        pay_due_date = (data.get("pay_due_date") or "").strip()
+        try:
+            _a = data.get("pay_due_ahead")
+            pay_due_ahead = int(3 if _a in (None, "") else _a)
+        except (TypeError, ValueError):
+            pay_due_ahead = 3
+        pay_due_ahead = max(0, min(365, pay_due_ahead))
+        if pay_due_date:
+            try:
+                datetime.strptime(pay_due_date, "%Y-%m-%d")
+            except ValueError:
+                raise ValueError("付款提醒日期不是有效日期：" + pay_due_date)
+        if new_status == "done":
+            pay_due_date = ""
+        # 日期/提前天数未变时保留已通知、已处理标记；变化后允许重新提醒
+        _same = bool(old_row) and (old_row.get("pay_due_date") or "") == pay_due_date \
+                and int(old_row.get("pay_due_ahead") or 3) == pay_due_ahead
+        pay_notified = (old_row.get("pay_due_notified") or "") if _same else ""
+        pay_handled = (old_row.get("pay_due_handled") or "") if _same else ""
         old_map = {
             "date": old_row.get("date") if old_row else "",
             "summary": old_row.get("summary") if old_row else "",
@@ -926,15 +954,21 @@ def save_record(data, record_id=None):
             "note": old_row.get("note") if old_row else "",
             "status": old_row.get("status") if old_row else "",
             "details": "；".join("%s ¥%.2f" % (d["description"], d["amount"] or 0) for d in old_details),
+            "pay_due_date": (old_row.get("pay_due_date") or "") if old_row else "",
+            "pay_due_ahead": int(old_row.get("pay_due_ahead") or 3) if old_row else 3,
         }
         if record_id:
-            c.execute("""UPDATE records SET date=?,summary=?,category_id=?,payee=?,note=?,status=?,updated_at=?
-                         WHERE id=?""", fields + (now_s, record_id))
+            c.execute("""UPDATE records SET date=?,summary=?,category_id=?,payee=?,note=?,status=?,
+                         pay_due_date=?,pay_due_ahead=?,pay_due_notified=?,pay_due_handled=?,updated_at=?
+                         WHERE id=?""",
+                      fields + (pay_due_date, pay_due_ahead, pay_notified, pay_handled, now_s, record_id))
             c.execute("DELETE FROM details WHERE record_id=?", (record_id,))
             rid = record_id
         else:
-            c.execute("""INSERT INTO records(date,summary,category_id,payee,note,status,created_at,updated_at)
-                         VALUES(?,?,?,?,?,?,?,?)""", fields + (now_s, now_s))
+            c.execute("""INSERT INTO records(date,summary,category_id,payee,note,status,
+                         pay_due_date,pay_due_ahead,pay_due_notified,pay_due_handled,created_at,updated_at)
+                         VALUES(?,?,?,?,?,?,?,?,?,?,?,?)""",
+                      fields + (pay_due_date, pay_due_ahead, "", "", now_s, now_s))
             rid = c.lastrowid
         for i, d in enumerate(details_in):
             desc = (d.get("description") or "").strip()
@@ -962,11 +996,13 @@ def save_record(data, record_id=None):
             "date": fields[0], "summary": fields[1], "category_id": fields[2],
             "payee": fields[3], "note": fields[4], "status": fields[5],
             "details": "；".join(new_details),
+            "pay_due_date": pay_due_date, "pay_due_ahead": pay_due_ahead,
         }
         fmt = {"category_id": lambda v: _cat_name(conn, v) if v else "",
                "status": lambda v: _status_cn(v) if v else ""}
         changes = _diff_fields(old_map, new_map,
-                               ["date", "summary", "category_id", "payee", "note", "status", "details"], fmt)
+                               ["date", "summary", "category_id", "payee", "note", "status", "details",
+                                "pay_due_date", "pay_due_ahead"], fmt)
         label = "费用记录 #%s「%s」" % (rid, fields[1])
         if old_row:
             log_changes(conn, "费用记录", "修改", label, changes, target_id=rid)
@@ -1121,6 +1157,119 @@ def _money_text(v):
         return "¥0.00"
 
 
+def set_record_pay_reminder(ids, due_date, ahead_days=3):
+    """v1.35：给勾选的费用记录批量设置/清除付款提醒日期。
+    due_date 为空表示清除；非法日期抛 ValueError（前端分段日期已校验，后端兜底）。
+    报销结束状态的记录不会被设置提醒。返回 (changed, cleared)。"""
+    due = (due_date or "").strip()
+    if due:
+        try:
+            datetime.strptime(due, "%Y-%m-%d")
+        except ValueError:
+            raise ValueError("付款提醒日期不是有效日期：" + due)
+    try:
+        _a = ahead_days
+        ahead = int(3 if _a in (None, "") else _a)
+    except (TypeError, ValueError):
+        ahead = 3
+    ahead = max(0, min(365, ahead))
+    clean_ids = []
+    for i in (ids or []):
+        try:
+            rid = int(i)
+        except (TypeError, ValueError):
+            continue
+        if rid not in clean_ids:
+            clean_ids.append(rid)
+    if not clean_ids:
+        return 0, 0
+    conn = connect()
+    try:
+        c = conn.cursor()
+        changed = cleared = 0
+        for rid in clean_ids:
+            row = c.execute("""SELECT id,summary,status,pay_due_date,pay_due_ahead,pay_due_notified,pay_due_handled
+                               FROM records WHERE id=? AND COALESCE(deleted_at,'')=''""", (rid,)).fetchone()
+            if not row:
+                continue
+            old = dict(row)
+            old_date = old["pay_due_date"] or ""
+            old_ahead = int(old["pay_due_ahead"] or 3)
+            new_date = due if (due and old["status"] != "done") else ""
+            new_ahead = ahead if due else old_ahead
+            same = new_date and old_date == new_date and old_ahead == new_ahead
+            notified = (old["pay_due_notified"] or "") if same else ""
+            handled = (old["pay_due_handled"] or "") if same else ""
+            c.execute("""UPDATE records SET pay_due_date=?,pay_due_ahead=?,pay_due_notified=?,
+                         pay_due_handled=?,updated_at=? WHERE id=?""",
+                      (new_date, new_ahead, notified, handled, now(), rid))
+            if old_date != new_date or old_ahead != new_ahead:
+                log_changes(conn, "费用记录", "付款提醒",
+                            "费用记录 #%s「%s」" % (rid, old["summary"]),
+                            [("pay_due_date", old_date, new_date),
+                             ("pay_due_ahead", old_ahead, new_ahead)],
+                            detail="" if due else "清除付款提醒", target_id=rid)
+            if due:
+                changed += 1
+            else:
+                cleared += 1
+        conn.commit()
+        return changed, cleared
+    finally:
+        conn.close()
+
+
+def set_record_pay_notified(rid, key):
+    """v1.35：记录已弹托盘气泡，避免同一提醒重复通知。"""
+    conn = connect()
+    try:
+        conn.execute("UPDATE records SET pay_due_notified=? WHERE id=?", (key or "", rid))
+        conn.commit()
+    finally:
+        conn.close()
+
+
+def mark_record_pay_handled(rid, key):
+    """v1.35：看板点「处理」后不再提醒（保留日期，日期变更可重新触发）。"""
+    conn = connect()
+    try:
+        cur = conn.execute("UPDATE records SET pay_due_handled=? WHERE id=?", (key or "", rid))
+        conn.commit()
+        return cur.rowcount > 0
+    finally:
+        conn.close()
+
+
+def record_pay_due_items(today=None):
+    """v1.35：记录级付款提醒条目，看板与托盘共用同一口径。
+    进入窗口 = 今天在 [应付日-提前天数, 应付日] 内且未过期、未处理。"""
+    t = (today or datetime.now()).date()
+    rows = query("""SELECT r.id,r.summary,r.pay_due_date,r.pay_due_ahead,r.pay_due_notified,r.pay_due_handled,
+                    COALESCE(SUM(d.amount),0) AS amount
+                    FROM records r LEFT JOIN details d ON d.record_id=r.id
+                    WHERE COALESCE(r.deleted_at,'')='' AND COALESCE(r.pay_due_date,'')<>'' AND r.status<>'done'
+                    GROUP BY r.id ORDER BY r.pay_due_date,r.id""")
+    out = []
+    for r in rows:
+        ds = (r["pay_due_date"] or "").strip()
+        try:
+            dt = datetime.strptime(ds, "%Y-%m-%d").date()
+        except ValueError:
+            continue
+        ahead = int(r["pay_due_ahead"] or 0)
+        left = (dt - t).days
+        key = "%s-%d" % (ds, ahead)
+        out.append({
+            "id": r["id"], "summary": r["summary"], "pay_due_date": ds,
+            "pay_due_ahead": ahead, "amount": float(r["amount"] or 0),
+            "key": key, "left": left,
+            "in_window": 0 <= left <= ahead,
+            "notified": (r["pay_due_notified"] or "") == key,
+            "handled": (r["pay_due_handled"] or "") == key,
+        })
+    return out
+
+
 def change_status_with_batch(ids, target_status, make_list=False):
     """批量变更状态并写变更日志。
 
@@ -1152,6 +1301,7 @@ def change_status_with_batch(ids, target_status, make_list=False):
         rows = []
         for rid in clean_ids:
             row = c.execute("""SELECT r.id, r.date, r.summary, r.payee, r.status,
+                               COALESCE(r.pay_due_date,'') AS pay_due_date,
                                COALESCE(c2.name,'') AS category_name,
                                COALESCE(SUM(d.amount),0) AS amount
                                FROM records r
@@ -1168,6 +1318,14 @@ def change_status_with_batch(ids, target_status, make_list=False):
             if old == target_status:
                 continue
             c.execute("UPDATE records SET status=?,updated_at=? WHERE id=?", (target_status, t, r["id"]))
+            # v1.35：报销结束视为流程完成，自动清除该记录的付款提醒，并留字段级日志
+            if target_status == "done" and (r.get("pay_due_date") or ""):
+                c.execute("UPDATE records SET pay_due_date='',pay_due_notified='',pay_due_handled='' WHERE id=?",
+                          (r["id"],))
+                log_changes(conn, "费用记录", "付款提醒",
+                            "费用记录 #%s「%s」" % (r["id"], r["summary"]),
+                            [("pay_due_date", r["pay_due_date"], "")],
+                            detail="报销结束自动清除付款提醒", target_id=r["id"])
             c.execute("INSERT INTO status_log(record_id,from_status,to_status,changed_at) VALUES(?,?,?,?)",
                       (r["id"], old, target_status, t))
             log_changes(conn, "费用记录", "状态变更",

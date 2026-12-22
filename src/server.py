@@ -210,8 +210,25 @@ class Handler(BaseHTTPRequestHandler):
             elif path == "/api/asset/purge":
                 ok, msg = db.purge_asset(int(body.get("id") or 0))
                 self._json({"ok": ok, "msg": msg}, 200 if ok else 400)
+            elif path == "/api/records/pay-reminder":
+                # v1.35：勾选记录批量设置/清除付款提醒日期（due_date 为空即清除）
+                try:
+                    changed, cleared = db.set_record_pay_reminder(
+                        body.get("ids") or [], body.get("due_date") or "", body.get("ahead_days"))
+                except ValueError as e:
+                    self._json({"ok": False, "error": str(e)}, 400)
+                    return
+                self._json({"ok": True, "changed": changed, "cleared": cleared})
+            elif path == "/api/records/pay-handled":
+                # v1.35：看板点「处理」后不再提醒
+                ok = db.mark_record_pay_handled(int(body.get("id") or 0), body.get("key") or "")
+                self._json({"ok": ok})
             elif path == "/api/records":
-                rid = db.save_record(body, body.get("id"))
+                try:
+                    rid = db.save_record(body, body.get("id"))
+                except ValueError as e:
+                    self._json({"ok": False, "error": str(e)}, 400)
+                    return
                 self._json({"id": rid, "ok": True})
             elif path == "/api/attachments/upload":
                 # v1.33：上传单个附件（base64，服务端生成安全文件名）
