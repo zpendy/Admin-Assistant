@@ -28,6 +28,8 @@ var allRecords = [];
 var BATCHES = [];          // v1.13：批量变更清单（名称 = 当时勾选的汇总金额）
 var SAVED_LISTS = [];      // v1.14：已保存的筛选条件列表（页签）
 var RECORDPAYDUE = [];     // v1.35：记录级付款提醒（后端 get_meta 统一口径）
+var CAL_REMINDERS = [];    // v1.37：自定义日历提醒
+var CAL_AGENDA = {};       // v1.37：日历全部提醒来源按日期汇总
 
 /* ============ 分段日期输入：年(4位) → 月(2位) → 日(2位) ============
    把原生 input[type=date] 增强为「年 / 月 / 日」三段文本框：
@@ -218,8 +220,9 @@ var App = {
     try{ localStorage.setItem('xz_last_page',page); }catch(e){}
     document.querySelectorAll('.nav-item').forEach(function(n){ n.classList.toggle('active', n.dataset.page===page); });
     document.querySelectorAll('.page').forEach(function(p){ p.classList.toggle('active', p.id==='page-'+page); });
-    var titles={dashboard:'看板',records:'费用记录',cycle:'周期付款',receivable:'收款',assets:'资产管理',report:'报表',trash:'回收站',oplog:'操作日志',settings:'设置'};
+    var titles={dashboard:'看板',calendar:'日历提醒',records:'费用记录',cycle:'周期付款',receivable:'收款',assets:'资产管理',report:'报表',trash:'回收站',oplog:'操作日志',settings:'设置'};
     document.getElementById('pageTitle').textContent=titles[page];
+    if(page==='calendar') Cal.render();
     if(page==='records'){ Record.load(); Record.loadBatches(); Record.loadLists(); }
     if(page==='dashboard') Dashboard.refresh();
     if(page==='cycle') Cycle.render();
@@ -239,13 +242,14 @@ var App = {
       App.fillCats(); App.fillStatusSelects();
       Asset.loadRule();
       // v1.20：恢复上次所在模块；无效值回退到看板
-      var pages=['dashboard','records','cycle','receivable','assets','report','trash','oplog','settings'];
+      var pages=['dashboard','calendar','records','cycle','receivable','assets','report','trash','oplog','settings'];
       var last='dashboard';
       try{ last=localStorage.getItem('xz_last_page')||'dashboard'; }catch(e){}
       if(pages.indexOf(last)<0) last='dashboard';
       App.go(last);
     }).catch(function(e){ toast('加载失败：'+e.message); });
     API.get('/api/stats').then(function(s){ document.getElementById('dbSize').textContent='数据库 '+(s.db_size/1024).toFixed(1)+' KB'; });
+    if(typeof Cal!=='undefined' && Cal.checkPopups) Cal.checkPopups();   // v1.37：补弹到点未展示的日历提醒
   },
   // 版本号由后端统一提供，界面不再硬编码，升级后自动对齐当前版本
   loadVersion: function(){
@@ -262,7 +266,11 @@ var App = {
     REMINDERS=meta.reminders||[]; RECEIVABLES=meta.receivables||[];
     RECEIPTS=meta.receivableReceipts||[];
     RECORDPAYDUE=meta.recordPayDue||[];
+    CAL_REMINDERS=meta.calendarReminders||[];
+    CAL_AGENDA=meta.calendarAgenda||{};
     if(typeof Receipt!=='undefined' && Receipt.render) Receipt.render();
+    if(typeof Cal!=='undefined' && Cal.render) Cal.render();
+    if(typeof Cal!=='undefined' && Cal.badge) Cal.badge();
     if(meta.status) STATUS=meta.status;
     App.updateTrashBadge(meta.trashCount||0);
     App.updateDashboardBadge(Dashboard.reminderCount());
@@ -481,6 +489,19 @@ var Dashboard = {
       });
       html += Dashboard.fold('contract','合同到期提醒',contracts.length+' 份',cbody);
     }
+    // v1.37：日历提醒独立折叠块（未处理的自定义提醒）
+    var cals=(CAL_REMINDERS||[]).filter(function(it){return !it.done_at;});
+    if(cals.length){
+      var calBody='';
+      cals.slice(0,8).forEach(function(it){
+        calBody+='<div class="todo-item"><div><div class="t1">'+esc(it.title)+'</div>'+
+          '<div class="t2">'+esc(it.remind_date)+' '+(it.remind_time||'按天提醒')+
+          (it.note?' · 备注：'+esc(it.note):'')+'</div></div>'+
+          '<button class="btn sm" onclick="Dashboard.handleCalRem(this,'+it.id+')">处理</button></div>';
+      });
+      if(cals.length>8) calBody+='<div class="small muted">另有 '+(cals.length-8)+' 条…</div>';
+      html += Dashboard.fold('calrem','日历提醒',cals.length+' 条',calBody);
+    }
     App.updateDashboardBadge(Dashboard.reminderCount());
     document.getElementById('todoList').innerHTML=html;
   },
@@ -497,7 +518,17 @@ var Dashboard = {
       });
     });
     (RECORDPAYDUE||[]).forEach(function(it){ if(it.in_window && !it.handled) n++; });
+    (CAL_REMINDERS||[]).forEach(function(it){ if(!it.done_at) n++; });
     return n;
+  },
+  // v1.37：看板处理自定义日历提醒
+  handleCalRem: function(btn,id){
+    if(btn) btn.disabled=true;
+    API.post('/api/calendar/reminder/handle',{id:id}).then(function(res){
+      if(!res.ok){ if(btn) btn.disabled=false; toast('处理失败，请重试',true); return; }
+      toast('已处理，不再提醒');
+      App.reloadMeta().then(function(){ Dashboard.refresh(); });
+    });
   },
   // v1.35：点「处理」后该条付款提醒不再出现（日期/提前天数变更会生成新 key，可重新提醒）
   handlePayDue: function(btn,id,key){
@@ -2510,6 +2541,215 @@ var OpHistory = {
       }).catch(function(e){
         body.innerHTML='<div class="op-empty">加载失败：'+esc(e&&e.message?e.message:e)+'</div>';
       });
+  }
+};
+
+/* ============ v1.37：日历提醒模块 ============ */
+var Cal = {
+  year: new Date().getFullYear(),
+  month: new Date().getMonth()+1,
+  selected: todayStr(),
+  _editId: null,
+  _popupQueue: [],
+  _popupItem: null,
+  _pad: function(n){ return String(n).padStart(2,'0'); },
+  ds: function(y,m,d){ return y+'-'+Cal._pad(m)+'-'+Cal._pad(d); },
+  badge: function(){
+    var n=(CAL_REMINDERS||[]).filter(function(it){return !it.done_at;}).length;
+    var b=document.getElementById('calBadge'); if(!b) return;
+    b.textContent=n>0?String(n):'';
+    b.classList.toggle('show',n>0);
+  },
+  shiftMonth: function(delta){
+    var d=new Date(Cal.year,Cal.month-1+delta,1);
+    Cal.year=d.getFullYear(); Cal.month=d.getMonth()+1;
+    Cal.render();
+  },
+  today: function(){
+    var d=new Date();
+    Cal.year=d.getFullYear(); Cal.month=d.getMonth()+1; Cal.selected=todayStr();
+    Cal.render();
+  },
+  render: function(){
+    var y=Cal.year,m=Cal.month;
+    var hint=document.getElementById('calHint');
+    if(hint) hint.textContent=y+' 年 '+m+' 月 · 点击日期查看/设置提醒';
+    var first=new Date(y,m-1,1), start=first.getDay();
+    var days=new Date(y,m,0).getDate(), prevDays=new Date(y,m-1,0).getDate();
+    var cells=[];
+    for(var i=0;i<42;i++){
+      var day=i-start+1, cy=y, cm=m, cd=day, out=false;
+      if(day<1){ cm=m-1; cd=prevDays+day; if(cm<1){cm=12;cy=y-1;} out=true; }
+      else if(day>days){ cm=m+1; cd=day-days; if(cm>12){cm=1;cy=y+1;} out=true; }
+      var ds=Cal.ds(cy,cm,cd);
+      var list=(CAL_AGENDA||{})[ds]||[];
+      var custom=list.filter(function(x){return x.source==='custom';});
+      var seen={}, dots='';
+      list.forEach(function(x){
+        if(seen[x.source]) return;
+        seen[x.source]=1;
+        var done=list.filter(function(z){return z.source===x.source;}).every(function(z){return z.done;});
+        dots+='<i class="dot '+esc(x.source)+(done?' done':'')+'" title="'+esc(x.sourceLabel)+'"></i>';
+      });
+      var txt='';
+      if(custom.length){
+        txt='<div class="cal-cell-txt'+(custom[0].done?' done':'')+'">'+esc(custom[0].title)+'</div>';
+        if(custom.length>1) txt+='<div class="cal-cell-more">共 '+custom.length+' 条提醒</div>';
+      }else if(list.length){
+        txt='<div class="cal-cell-txt">'+esc(list[0].sourceLabel)+' · '+esc(list[0].title)+'</div>';
+        if(list.length>1) txt+='<div class="cal-cell-more">另有 '+(list.length-1)+' 项</div>';
+      }
+      cells.push('<div class="cal-cell'+(out?' out':'')+(ds===todayStr()?' today':'')+(ds===Cal.selected?' sel':'')+
+        '" onclick="Cal.openDay(\''+ds+'\')"><div class="cal-dayno">'+cd+'</div>'+
+        (dots?'<div class="cal-dots">'+dots+'</div>':'')+txt+'</div>');
+    }
+    var grid=document.getElementById('calGrid');
+    if(grid) grid.innerHTML='<div class="cal-week">'+['日','一','二','三','四','五','六'].map(
+      function(w){return '<div>周'+w+'</div>';}).join('')+'</div><div class="cal-grid">'+cells.join('')+'</div>';
+    Cal.renderDayList();
+    Cal.renderAllList();
+  },
+  dayItemsHtml: function(ds){
+    var list=(CAL_AGENDA||{})[ds]||[];
+    if(!list.length) return '<div class="muted small" style="padding:8px 2px">这一天暂无提醒，点下方「+ 设置提醒」即可添加。</div>';
+    return list.map(function(x){
+      if(x.source==='custom'){
+        return '<div class="cal-item'+(x.done?' done':'')+'"><div><div class="t1">'+esc(x.title)+
+          ' <span class="badge'+(x.done?'':' amber')+'">'+(x.done?'已处理':esc(x.time||'按天提醒'))+'</span></div>'+
+          '<div class="t2">日历提醒'+(x.note?' · 备注：'+esc(x.note):'')+'</div></div>'+
+          '<div class="cal-item-btns">'+
+          (x.done?'':'<button class="btn sm" onclick="Cal.handle('+x.id+')">处理</button>')+
+          '<button class="btn sm" onclick="Cal.edit('+x.id+')">编辑</button>'+
+          '<button class="btn sm danger" onclick="Cal.del('+x.id+')">删除</button></div></div>';
+      }
+      return '<div class="cal-item'+(x.done?' done':'')+'"><div><div class="t1">'+esc(x.title)+
+        ' <span class="tag">'+esc(x.sourceLabel)+'</span>'+(x.done?' <span class="tag">已处理</span>':'')+'</div>'+
+        '<div class="t2">'+esc(x.date)+(x.amount?' · '+money(x.amount):'')+
+        (x.note?' · '+esc(x.note):'')+'</div></div>'+
+        '<div class="cal-item-btns"><button class="btn sm" onclick="Cal.gotoPage(\''+esc(x.page)+'\')">查看</button></div></div>';
+    }).join('');
+  },
+  renderDayList: function(){
+    var t=document.getElementById('calDayTitle');
+    if(t) t.textContent=Cal.selected+' 当天提醒';
+    var box=document.getElementById('calDayList');
+    if(box) box.innerHTML=Cal.dayItemsHtml(Cal.selected);
+  },
+  renderAllList: function(){
+    var cnt=document.getElementById('calAllCount');
+    var list=CAL_REMINDERS||[];
+    if(cnt) cnt.textContent=list.filter(function(x){return !x.done_at;}).length+' 条待处理 / 共 '+list.length+' 条';
+    var box=document.getElementById('calAllList');
+    if(!box) return;
+    box.innerHTML=list.length?list.map(function(x){
+      return '<div class="cal-item'+(x.done_at?' done':'')+'"><div><div class="t1">'+esc(x.title)+
+        ' <span class="badge'+(x.done_at?'':' amber')+'">'+(x.done_at?'已处理':esc(x.remind_time||'按天提醒'))+'</span></div>'+
+        '<div class="t2">'+esc(x.remind_date)+(x.note?' · 备注：'+esc(x.note):'')+'</div></div>'+
+        '<div class="cal-item-btns">'+
+        (x.done_at?'':'<button class="btn sm" onclick="Cal.handle('+x.id+')">处理</button>')+
+        '<button class="btn sm" onclick="Cal.edit('+x.id+')">编辑</button>'+
+        '<button class="btn sm danger" onclick="Cal.del('+x.id+')">删除</button></div></div>';
+    }).join(''):'<div class="muted small">暂无自定义提醒，点击上方日期或「+ 新建提醒」添加。</div>';
+  },
+  gotoPage: function(page){ Cal.closeDay(); App.go(page); },
+  openDay: function(ds){
+    Cal.selected=ds;
+    Cal.render();
+    var t=document.getElementById('calDayTitleModal');
+    if(t) t.textContent=ds+' 的提醒';
+    var box=document.getElementById('calDayModalList');
+    if(box) box.innerHTML=Cal.dayItemsHtml(ds);
+    document.getElementById('calDayModal').classList.add('show');
+  },
+  closeDay: function(){ document.getElementById('calDayModal').classList.remove('show'); },
+  openForm: function(id, ds){
+    Cal._editId=id||null;
+    var title=document.getElementById('calTitle');
+    var date=document.getElementById('calDate');
+    var time=document.getElementById('calTime');
+    var note=document.getElementById('calNote');
+    var old=id?(CAL_REMINDERS||[]).find(function(x){return x.id===id;}):null;
+    document.getElementById('calFormTitle').textContent=old?'编辑提醒':'设置提醒';
+    title.value=old?old.title:'';
+    DateSeg.set(date, old?old.remind_date:(ds||Cal.selected||todayStr()));
+    time.value=old?(old.remind_time||''):'09:00';
+    note.value=old?(old.note||''):'';
+    document.getElementById('calFormModal').classList.add('show');
+    setTimeout(function(){ title.focus(); },40);
+  },
+  closeForm: function(){ document.getElementById('calFormModal').classList.remove('show'); Cal._editId=null; },
+  edit: function(id){ Cal.openForm(id); },
+  save: function(){
+    DateSeg.flushAll();
+    var title=document.getElementById('calTitle').value.trim();
+    if(!title){ toast('请填写提醒内容',true); return; }
+    var d=DateSeg.read(document.getElementById('calDate'));
+    var mt=d.match(/^(\d{4})-(\d{2})-(\d{2})$/);
+    var valid=mt && new Date(Number(mt[1]),Number(mt[2])-1,Number(mt[3])).getTime() &&
+      new Date(Number(mt[1]),Number(mt[2])-1,Number(mt[3])).getDate()===Number(mt[3]);
+    if(!valid){ toast('提醒日期不是有效日期，未保存',true); return; }
+    var t=document.getElementById('calTime').value.trim();
+    if(t && !/^([01]\d|2[0-3]):[0-5]\d$/.test(t)){ toast('提醒时间格式应为 HH:MM',true); return; }
+    var note=document.getElementById('calNote').value.trim();
+    API.post('/api/calendar/reminder',{id:Cal._editId,title:title,remind_date:d,remind_time:t,note:note}).then(function(res){
+      if(!res.ok){ toast(res.error||'保存失败',true); return; }
+      toast(Cal._editId?'提醒已更新':'提醒已设置');
+      Cal.closeForm(); Cal.closeDay();
+      App.reloadMeta().then(function(){ Dashboard.refresh(); });
+    });
+  },
+  handle: function(id){
+    API.post('/api/calendar/reminder/handle',{id:id}).then(function(res){
+      if(!res.ok){ toast('处理失败，请重试',true); return; }
+      toast('已处理，不再提醒');
+      App.reloadMeta().then(function(){ Dashboard.refresh(); });
+    });
+  },
+  del: function(id){
+    if(!confirm('确定删除这条日历提醒吗？')) return;
+    API.post('/api/calendar/reminder/delete',{id:id}).then(function(res){
+      if(!res.ok){ toast('删除失败，请重试',true); return; }
+      toast('已删除提醒');
+      App.reloadMeta().then(function(){ Dashboard.refresh(); });
+    });
+  },
+  // 后端到点触发推送 / 前端启动补弹
+  onServerPopup: function(items){
+    (items||[]).forEach(function(it){ Cal._popupQueue.push(it); });
+    Cal.showNextPopup();
+  },
+  checkPopups: function(){
+    API.get('/api/calendar/popups').then(function(res){
+      Cal.onServerPopup(res.items||[]);
+    }).catch(function(){});
+  },
+  showNextPopup: function(){
+    if(Cal._popupItem || !Cal._popupQueue.length) return;
+    var it=Cal._popupQueue.shift();
+    Cal._popupItem=it;
+    document.getElementById('cpTitle').textContent=it.title||'';
+    document.getElementById('cpMeta').textContent=(it.remind_date||'')+' '+(it.remind_time||'按天提醒')+
+      (it.overdue?' · 已逾期':'');
+    var nw=document.getElementById('cpNoteWrap');
+    if(it.note){ nw.style.display='block'; nw.textContent='备注：'+it.note; }
+    else nw.style.display='none';
+    document.getElementById('calPopupModal').classList.add('show');
+  },
+  dismissPopup: function(){
+    var it=Cal._popupItem;
+    Cal._popupItem=null;
+    document.getElementById('calPopupModal').classList.remove('show');
+    if(it) API.post('/api/calendar/popup-shown',{id:it.id}).catch(function(){});
+    Cal.showNextPopup();
+  },
+  handlePopup: function(){
+    var it=Cal._popupItem;
+    Cal._popupItem=null;
+    document.getElementById('calPopupModal').classList.remove('show');
+    if(it) API.post('/api/calendar/reminder/handle',{id:it.id}).then(function(){
+      App.reloadMeta().then(function(){ Dashboard.refresh(); });
+    });
+    Cal.showNextPopup();
   }
 };
 

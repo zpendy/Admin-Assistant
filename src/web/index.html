@@ -14,6 +14,7 @@
     <div class="logo">行政助手<small>Administrative Assistant</small></div>
     <nav class="nav">
       <div class="nav-item active" data-page="dashboard"><span class="ic">▦</span>看板<span class="nav-badge" id="dashBadge"></span></div>
+      <div class="nav-item" data-page="calendar"><span class="ic">▧</span>日历提醒<span class="nav-badge" id="calBadge"></span></div>
       <div class="nav-item" data-page="records"><span class="ic">▤</span>费用记录</div>
       <div class="nav-item" data-page="cycle"><span class="ic">◷</span>周期付款</div>
       <div class="nav-item" data-page="receivable"><span class="ic">↙</span>收款</div>
@@ -41,6 +42,38 @@
         <div class="section">
           <div class="section-h"><h2>待办提醒</h2><button class="btn sm" onclick="App.go('records')">去处理 →</button></div>
           <div class="section-b" id="todoList"></div>
+        </div>
+      </div>
+
+      <!-- v1.37：日历提醒 -->
+      <div class="page" id="page-calendar">
+        <div class="section">
+          <div class="section-h">
+            <h2>日历提醒 <span class="muted small" id="calHint"></span></h2>
+            <div style="display:flex;gap:8px;align-items:center;flex-wrap:wrap">
+              <button class="btn sm" onclick="Cal.shiftMonth(-1)">‹ 上月</button>
+              <button class="btn sm" onclick="Cal.today()">今天</button>
+              <button class="btn sm" onclick="Cal.shiftMonth(1)">下月 ›</button>
+              <button class="btn primary sm" onclick="Cal.openForm()">+ 新建提醒</button>
+            </div>
+          </div>
+          <div class="section-b" id="calGrid"></div>
+          <div class="cal-legend">
+            <span><i class="dot custom"></i>日历提醒</span>
+            <span><i class="dot reminder"></i>周期付款</span>
+            <span><i class="dot receivable"></i>收款</span>
+            <span><i class="dot contract"></i>合同到期</span>
+            <span><i class="dot recordpay"></i>记录付款</span>
+            <span class="muted">点击任意日期可查看并设置提醒</span>
+          </div>
+        </div>
+        <div class="section">
+          <div class="section-h"><h2 id="calDayTitle">当天提醒</h2><button class="btn primary sm" onclick="Cal.openForm()">+ 设置提醒</button></div>
+          <div class="section-b" id="calDayList"></div>
+        </div>
+        <div class="section">
+          <div class="section-h"><h2>全部自定义提醒</h2><span class="muted small" id="calAllCount"></span></div>
+          <div class="section-b" id="calAllList"></div>
         </div>
       </div>
 
@@ -575,6 +608,58 @@
     <div class="modal-f">
       <button class="btn" onclick="Receipt.close()">取消</button>
       <button class="btn primary" id="rpSubmit" onclick="Receipt.save()">确认收款</button>
+    </div>
+  </div>
+</div>
+
+<!-- v1.37：点击日历某天弹出的当天提醒窗口 -->
+<div class="modal-mask" id="calDayModal">
+  <div class="modal" style="width:600px">
+    <div class="modal-h"><h3 id="calDayTitleModal">当天提醒</h3><button class="btn sm" onclick="Cal.closeDay()">✕</button></div>
+    <div class="modal-b">
+      <div id="calDayModalList"></div>
+      <div class="cal-day-actions">
+        <button class="btn primary" onclick="Cal.openForm()">+ 设置提醒</button>
+        <button class="btn" onclick="Cal.closeDay()">关闭</button>
+      </div>
+    </div>
+  </div>
+</div>
+
+<!-- v1.37：设置日历提醒窗口 -->
+<div class="modal-mask" id="calFormModal">
+  <div class="modal" style="width:520px">
+    <div class="modal-h"><h3 id="calFormTitle">设置提醒</h3><button class="btn sm" onclick="Cal.closeForm()">✕</button></div>
+    <div class="modal-b">
+      <div class="form-grid">
+        <div class="field full"><label>提醒内容 *</label><input id="calTitle" placeholder="如：缴纳季度物业费 / 续签合同" maxlength="200"></div>
+        <div class="field"><label>提醒日期 *</label><input type="date" id="calDate"></div>
+        <div class="field"><label>提醒时间（选填，默认 09:00）</label><input type="time" id="calTime" value="09:00"></div>
+        <div class="field full"><label>备注（选填）</label><input id="calNote" placeholder="如：需带合同原件 / 联系人" maxlength="500"></div>
+      </div>
+      <div class="hint-box" style="margin-top:12px">
+        到点后弹出托盘气泡与软件界面提醒窗口；时间留空则按当天提醒一次。修改日期或时间后会重新启用提醒。
+      </div>
+    </div>
+    <div class="modal-f">
+      <button class="btn" onclick="Cal.closeForm()">取消</button>
+      <button class="btn primary" onclick="Cal.save()">保存提醒</button>
+    </div>
+  </div>
+</div>
+
+<!-- v1.37：到点界面提醒弹窗 -->
+<div class="modal-mask" id="calPopupModal">
+  <div class="modal" style="width:460px;border-top:4px solid var(--amber)">
+    <div class="modal-h"><h3>日历提醒</h3><button class="btn sm" onclick="Cal.dismissPopup()">✕</button></div>
+    <div class="modal-b">
+      <div style="font-size:16px;font-weight:600;line-height:1.5" id="cpTitle"></div>
+      <div class="muted small" style="margin-top:8px" id="cpMeta"></div>
+      <div class="hint-box" id="cpNoteWrap" style="margin-top:12px;display:none"></div>
+    </div>
+    <div class="modal-f">
+      <button class="btn" onclick="Cal.dismissPopup()">稍后</button>
+      <button class="btn primary" onclick="Cal.handlePopup()">已处理</button>
     </div>
   </div>
 </div>

@@ -3,5 +3,5 @@
 升级版本时只改这里，exe 资源版本 version_info.txt 单独同步。
 """
 APP_NAME = "行政助手"
-APP_VERSION = "v1.36"
+APP_VERSION = "v1.37"
 APP_AUTHOR = "zpendy制作"

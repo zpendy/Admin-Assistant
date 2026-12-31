@@ -175,6 +175,20 @@ def init_db():
         updated_at TEXT DEFAULT '',
         UNIQUE(rule_id, period_key)
     );
+    -- v1.37：日历提醒（点击日历某天设置的一次性弹窗提醒）
+    CREATE TABLE IF NOT EXISTS calendar_reminders (
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        title TEXT NOT NULL,
+        remind_date TEXT NOT NULL,
+        remind_time TEXT DEFAULT '09:00',
+        note TEXT DEFAULT '',
+        done_at TEXT DEFAULT '',
+        notified_at TEXT DEFAULT '',
+        popup_pending INTEGER DEFAULT 0,
+        created_at TEXT DEFAULT '',
+        updated_at TEXT DEFAULT ''
+    );
+    CREATE INDEX IF NOT EXISTS idx_cal_rem_date ON calendar_reminders(remind_date);
     CREATE TABLE IF NOT EXISTS status_log (
         id INTEGER PRIMARY KEY AUTOINCREMENT,
         record_id INTEGER NOT NULL,
@@ -373,8 +387,8 @@ def reset_business_data():
     tables = [
         "details", "status_log", "status_batch_items", "status_batches",
         "saved_lists", "reminder_dates", "reminders", "receivable_dates",
-        "receivable_receipts", "receivables", "asset_items", "summary_words", "categories", "records",
-        "attachments",
+        "receivable_receipts", "receivables", "calendar_reminders",
+        "asset_items", "summary_words", "categories", "records", "attachments",
     ]
     conn = connect()
     try:
@@ -404,6 +418,7 @@ def reset_business_data():
         "资产": counts.get("asset_items", 0),
         "周期付款": counts.get("reminders", 0),
         "收款": counts.get("receivables", 0),
+        "日历提醒": counts.get("calendar_reminders", 0),
         "变更清单": counts.get("status_batches", 0),
         "常用摘要词": counts.get("summary_words", 0),
     }
@@ -419,6 +434,7 @@ def reset_business_data():
         "资产": counts.get("asset_items", 0),
         "周期付款": counts.get("reminders", 0),
         "收款": counts.get("receivables", 0),
+        "日历提醒": counts.get("calendar_reminders", 0),
         "变更清单": counts.get("status_batches", 0),
         "常用摘要词": counts.get("summary_words", 0),
     }
@@ -488,6 +504,8 @@ FIELD_LABELS = {
     "asset_prefix": "资产编号前缀", "asset_start_no": "资产编号起始序号",
     "value": "配置值", "last_notified": "上次提醒", "last_bubbled": "上次角标",
     "pay_due_date": "付款提醒日期", "pay_due_ahead": "提前提醒天数",
+    "title": "提醒标题", "remind_date": "提醒日期", "remind_time": "提醒时间",
+    "done_at": "处理时间",
 }
 
 
@@ -815,6 +833,218 @@ def save_receivable_receipt(data):
         conn.close()
 
 
+# ---------- v1.37：日历提醒（点击日历某天设置一次性弹窗提醒） ----------
+def _valid_cal_date(s):
+    s = str(s or "").strip()
+    if not s:
+        raise ValueError("请填写提醒日期")
+    try:
+        datetime.strptime(s, "%Y-%m-%d")
+    except ValueError:
+        raise ValueError("提醒日期不是有效日期：" + s)
+    return s
+
+
+def _valid_cal_time(s):
+    s = str(s or "").strip()
+    if not s:
+        return ""
+    parts = s.split(":")
+    if len(parts) != 2 or not (parts[0].isdigit() and parts[1].isdigit()):
+        raise ValueError("提醒时间格式应为 HH:MM：" + s)
+    hh, mm = int(parts[0]), int(parts[1])
+    if not (0 <= hh <= 23 and 0 <= mm <= 59):
+        raise ValueError("提醒时间不在有效范围内：" + s)
+    return "%02d:%02d" % (hh, mm)
+
+
+def list_calendar_reminders():
+    return query("SELECT * FROM calendar_reminders "
+                 "ORDER BY remind_date, COALESCE(remind_time,'99:99'), id")
+
+
+def save_calendar_reminder(data, rid=None):
+    """新建/编辑日历提醒。日期必须为合法 YYYY-MM-DD，时间可空或合法 HH:MM。
+    日期或时间变更时重置提醒/弹窗标记并重新启用；备注等改动不影响已提醒状态。"""
+    title = str(data.get("title") or "").strip()[:200]
+    if not title:
+        raise ValueError("请填写提醒内容")
+    rdate = _valid_cal_date(data.get("remind_date"))
+    rtime = _valid_cal_time(data.get("remind_time"))
+    note = str(data.get("note") or "").strip()[:500]
+    try:
+        rid = int(rid or data.get("id") or 0)
+    except (TypeError, ValueError):
+        rid = 0
+    conn = connect()
+    try:
+        old = _row_of(conn, "calendar_reminders", rid) if rid > 0 else None
+        ts = now()
+        if old:
+            changes = _diff_fields(old, {"title": title, "remind_date": rdate,
+                                         "remind_time": rtime, "note": note},
+                                   ["title", "remind_date", "remind_time", "note"])
+            reschedule = (old.get("remind_date") != rdate or old.get("remind_time") != rtime)
+            if reschedule:
+                conn.execute(
+                    "UPDATE calendar_reminders SET title=?,remind_date=?,remind_time=?,note=?,"
+                    "done_at='',notified_at='',popup_pending=0,updated_at=? WHERE id=?",
+                    (title, rdate, rtime, note, ts, old["id"]))
+                detail = "日期或时间已变更，重新启用提醒"
+            else:
+                conn.execute(
+                    "UPDATE calendar_reminders SET title=?,remind_date=?,remind_time=?,note=?,"
+                    "updated_at=? WHERE id=?",
+                    (title, rdate, rtime, note, ts, old["id"]))
+                detail = ""
+            log_changes(conn, "日历提醒", "修改提醒",
+                        "日历提醒「%s」#%d" % (title, old["id"]), changes,
+                        detail=detail or None, target_id=str(old["id"]))
+            rid = old["id"]
+        else:
+            cur = conn.execute(
+                "INSERT INTO calendar_reminders"
+                "(title,remind_date,remind_time,note,created_at,updated_at) VALUES(?,?,?,?,?,?)",
+                (title, rdate, rtime, note, ts, ts))
+            rid = cur.lastrowid
+            log_event(conn, "日历提醒", "新建提醒", "日历提醒「%s」#%d" % (title, rid),
+                      "%s %s%s" % (rdate, rtime or "按天", (" · 备注：" + note) if note else ""),
+                      target_id=str(rid))
+        conn.commit()
+        return {"ok": True, "id": rid}
+    finally:
+        conn.close()
+
+
+def delete_calendar_reminder(rid):
+    conn = connect()
+    try:
+        old = _row_of(conn, "calendar_reminders", int(rid or 0))
+        if not old:
+            return False
+        conn.execute("DELETE FROM calendar_reminders WHERE id=?", (old["id"],))
+        log_event(conn, "日历提醒", "删除提醒", "日历提醒「%s」#%d" % (old["title"], old["id"]),
+                  "%s %s" % (old["remind_date"], old["remind_time"] or "按天"),
+                  target_id=str(old["id"]))
+        conn.commit()
+        return True
+    finally:
+        conn.close()
+
+
+def handle_calendar_reminder(rid):
+    """标记已处理，不再弹气泡/弹窗"""
+    conn = connect()
+    try:
+        old = _row_of(conn, "calendar_reminders", int(rid or 0))
+        if not old:
+            return False
+        if old.get("done_at"):
+            return True
+        ts = now()
+        conn.execute("UPDATE calendar_reminders SET done_at=?,popup_pending=0 WHERE id=?",
+                     (ts, old["id"]))
+        log_event(conn, "日历提醒", "处理提醒", "日历提醒「%s」#%d" % (old["title"], old["id"]),
+                  "%s %s" % (old["remind_date"], old["remind_time"] or "按天"),
+                  target_id=str(old["id"]))
+        conn.commit()
+        return True
+    finally:
+        conn.close()
+
+
+def due_calendar_reminders(at=None):
+    """已到提醒时刻、未处理且未弹过气泡的自定义提醒。
+    过去日期未处理的（如关机错过）启动后补提醒，标 overdue=True。"""
+    now_dt = at or datetime.now()
+    today = now_dt.strftime("%Y-%m-%d")
+    hm = now_dt.strftime("%H:%M")
+    rows = query("SELECT * FROM calendar_reminders WHERE done_at='' AND notified_at='' "
+                 "ORDER BY remind_date, COALESCE(remind_time,'99:99'), id")
+    out = []
+    for r in rows:
+        d = (r.get("remind_date") or "").strip()
+        try:
+            datetime.strptime(d, "%Y-%m-%d")
+        except ValueError:
+            continue
+        t = (r.get("remind_time") or "").strip()
+        overdue = d < today
+        due = overdue or (d == today and (not t or t <= hm))
+        if due:
+            item = dict(r)
+            item["overdue"] = overdue
+            out.append(item)
+    return out
+
+
+def mark_calendar_notified(rid):
+    """已弹托盘气泡，并标记待在界面弹窗展示"""
+    execute("UPDATE calendar_reminders SET notified_at=?,popup_pending=1 "
+            "WHERE id=? AND done_at=''", (now(), int(rid or 0)))
+
+
+def list_calendar_popups():
+    return query("SELECT * FROM calendar_reminders "
+                 "WHERE done_at='' AND popup_pending=1 "
+                 "ORDER BY remind_date, remind_time, id")
+
+
+def mark_calendar_popup_shown(rid):
+    execute("UPDATE calendar_reminders SET popup_pending=0 WHERE id=?", (int(rid or 0),))
+
+
+def calendar_agenda(meta):
+    """按日期汇总日历上的全部提醒：自定义提醒 + 周期付款/收款/合同到期/记录付款。
+    前端月历格子按来源着色，点击某天弹窗可一并查看。"""
+    out = {}
+    def add(d, item):
+        try:
+            datetime.strptime(d or "", "%Y-%m-%d")
+        except (ValueError, TypeError):
+            return
+        out.setdefault(d, []).append(item)
+
+    for r in meta.get("calendarReminders") or []:
+        add(r["remind_date"], {
+            "source": "custom", "sourceLabel": "日历提醒", "page": "calendar",
+            "title": r["title"], "date": r["remind_date"], "time": r["remind_time"] or "",
+            "note": r["note"] or "", "done": bool(r["done_at"]), "id": r["id"],
+        })
+    for kind, key, label, page in (
+        ("reminder", "reminders", "周期付款", "cycle"),
+        ("receivable", "receivables", "收款", "receivable"),
+    ):
+        for r in meta.get(key) or []:
+            if not r.get("enabled"):
+                continue
+            for it in r.get("due_items") or []:
+                if it.get("expired"):
+                    continue
+                add(it["date"], {
+                    "source": kind, "sourceLabel": label, "page": page,
+                    "title": r["name"], "date": it["date"], "time": "",
+                    "amount": it.get("amount", 0), "done": bool(it.get("notified")),
+                    "key": it.get("key", ""), "rule_id": r["id"],
+                })
+            ce = (r.get("contract_end") or "").strip()
+            if ce and r.get("contract_warn"):
+                add(ce, {
+                    "source": "contract", "sourceLabel": "合同到期", "page": page,
+                    "title": r["name"], "date": ce, "time": "", "done": False,
+                    "rule_id": r["id"],
+                })
+    for it in meta.get("recordPayDue") or []:
+        ds = it.get("pay_due_date") or ""
+        add(ds, {
+            "source": "recordpay", "sourceLabel": "记录付款", "page": "records",
+            "title": it.get("summary") or "", "date": ds, "time": "",
+            "amount": it.get("amount", 0), "done": bool(it.get("handled")),
+            "rule_id": it.get("id"),
+        })
+    return out
+
+
 def set_contract_notified(kind, rid, key):
     """合同到期提醒只弹一次；合同到期日变化后会重新提醒。"""
     table = "reminders" if kind == "reminder" else "receivables"
@@ -913,17 +1143,20 @@ def _load_rules(table, dates_table, today):
 def get_meta():
     """前端初始化所需的基础数据"""
     today = datetime.now()
-    return {
+    meta = {
         "categories": query("SELECT id,name,sort_order,enabled FROM categories ORDER BY sort_order"),
         "summaryWords": query("SELECT id,word,category_id,use_count FROM summary_words ORDER BY use_count DESC, word"),
         "reminders": _load_rules("reminders", "reminder_dates", today),
         "receivables": _load_rules("receivables", "receivable_dates", today),
         "receivableReceipts": list_receivable_receipts(),  # v1.36：收款处理记录
         "recordPayDue": record_pay_due_items(today),  # v1.35：记录级付款提醒
+        "calendarReminders": list_calendar_reminders(),  # v1.37：自定义日历提醒
         "trashCount": len(list_trash()) + len(list_trash_rules()),
         "status": STATUS,
         "assetStatus": ASSET_STATUS,
     }
+    meta["calendarAgenda"] = calendar_agenda(meta)
+    return meta
 
 
 def list_records(filters=None):

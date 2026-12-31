@@ -95,6 +95,9 @@ class Handler(BaseHTTPRequestHandler):
                             "auto_backup_last": db.get_config("auto_backup_last", "")})
             elif path == "/api/meta":
                 self._json(db.get_meta())
+            elif path == "/api/calendar/popups":
+                # v1.37：待在软件界面弹出的日历提醒（窗口打开时补弹，避免错过）
+                self._json({"items": db.list_calendar_popups()})
             elif path == "/api/asset/rule":
                 # v1.20：资产编码规则（卡片编号 + 资产编号各自的前缀/开始序号，含两个下一个编号）
                 self._json(db.get_asset_rule())
@@ -326,6 +329,22 @@ class Handler(BaseHTTPRequestHandler):
             elif path == "/api/receivable":
                 rid = db.save_receivable(body, body.get("id"))
                 self._json({"id": rid, "ok": True})
+            elif path == "/api/calendar/reminder":
+                # v1.37：新建/编辑日历提醒（日期时间严格校验，非法不保存）
+                try:
+                    res = db.save_calendar_reminder(body, body.get("id"))
+                    self._json(res)
+                except ValueError as e:
+                    self._json({"ok": False, "error": str(e)}, 400)
+            elif path == "/api/calendar/reminder/delete":
+                ok = db.delete_calendar_reminder(int(body.get("id") or 0))
+                self._json({"ok": ok})
+            elif path == "/api/calendar/reminder/handle":
+                ok = db.handle_calendar_reminder(int(body.get("id") or 0))
+                self._json({"ok": ok})
+            elif path == "/api/calendar/popup-shown":
+                db.mark_calendar_popup_shown(int(body.get("id") or 0))
+                self._json({"ok": True})
             elif path == "/api/receivable/receipt":
                 # v1.36：收款处理窗口（实际收款日期+备注），保存后标记该期已收
                 try:

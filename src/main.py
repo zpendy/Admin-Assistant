@@ -285,14 +285,37 @@ def _check_record_pay_bubbles(today):
                "%s 应在 %s 付款（%s%s）" % (it["summary"], it["pay_due_date"], tail, amt))
 
 
+def _check_calendar_bubbles(now_dt):
+    """v1.37：日历提醒到点弹托盘气泡；窗口可见时同步在界面弹窗，
+    否则保留 popup_pending，等窗口打开时前端补弹，避免错过。"""
+    import json
+    for it in db.due_calendar_reminders(now_dt):
+        db.mark_calendar_notified(it["id"])
+        tail = "（已逾期）" if it.get("overdue") else ""
+        notify("日历提醒 · %s（%s）" % (it["title"], it["remind_date"]),
+               "%s %s%s%s" % (it["remind_date"], it.get("remind_time") or "按天提醒",
+                              tail, (" · " + it["note"]) if it.get("note") else ""))
+        try:
+            import ctypes
+            hwnd = ctypes.windll.user32.FindWindowW(None, APP_NAME)
+            if _window is not None and hwnd and ctypes.windll.user32.IsWindowVisible(hwnd):
+                payload = json.dumps([dict(it)], ensure_ascii=False, default=str)
+                _window.evaluate_js(
+                    "window.CalendarReminder && CalendarReminder.onServerPopup(%s)" % payload)
+                db.mark_calendar_popup_shown(it["id"])
+        except Exception:
+            pass
+
+
 def check_reminders():
-    """每 60 秒检查一次到期的付款 / 收款 / 合同到期 / 记录级付款提醒"""
+    """每 60 秒检查一次到期的付款 / 收款 / 合同到期 / 记录级付款 / 日历提醒"""
     while True:
         try:
             today = datetime.now()
             _check_rule_bubbles(today)
             _check_contract_bubbles(today)
             _check_record_pay_bubbles(today)
+            _check_calendar_bubbles(today)
         except Exception:
             traceback.print_exc()
         time.sleep(CHECK_INTERVAL)
