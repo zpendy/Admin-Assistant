@@ -162,6 +162,19 @@ def init_db():
         sort_order INTEGER DEFAULT 0,
         FOREIGN KEY(reminder_id) REFERENCES receivables(id) ON DELETE CASCADE
     );
+    -- v1.36：收款处理记录（每期实际收款日期与备注），按合同+期次唯一
+    CREATE TABLE IF NOT EXISTS receivable_receipts (
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        rule_id INTEGER NOT NULL,
+        period_key TEXT NOT NULL,
+        due_date TEXT DEFAULT '',
+        amount REAL DEFAULT 0,
+        received_date TEXT NOT NULL,
+        note TEXT DEFAULT '',
+        created_at TEXT DEFAULT '',
+        updated_at TEXT DEFAULT '',
+        UNIQUE(rule_id, period_key)
+    );
     CREATE TABLE IF NOT EXISTS status_log (
         id INTEGER PRIMARY KEY AUTOINCREMENT,
         record_id INTEGER NOT NULL,
@@ -329,6 +342,8 @@ def init_db():
     add_col("records", "pay_due_notified", "TEXT DEFAULT ''")   # 已弹托盘气泡的 key（date-ahead）
     add_col("records", "pay_due_handled", "TEXT DEFAULT ''")    # 已在看板点「处理」的 key
     c.execute("CREATE INDEX IF NOT EXISTS idx_records_paydue ON records(pay_due_date)")
+    # v1.36：收款处理记录索引（旧库 init_db 已自动建表）
+    c.execute("CREATE INDEX IF NOT EXISTS idx_rcv_receipts_rule ON receivable_receipts(rule_id)")
     # v1.12：周期付款 / 收款删除后也进回收站，旧库补列（必须先补列再建索引）
     add_col("reminders", "deleted_at", "TEXT DEFAULT ''")
     add_col("receivables", "deleted_at", "TEXT DEFAULT ''")
@@ -358,7 +373,7 @@ def reset_business_data():
     tables = [
         "details", "status_log", "status_batch_items", "status_batches",
         "saved_lists", "reminder_dates", "reminders", "receivable_dates",
-        "receivables", "asset_items", "summary_words", "categories", "records",
+        "receivable_receipts", "receivables", "asset_items", "summary_words", "categories", "records",
         "attachments",
     ]
     conn = connect()
@@ -727,6 +742,79 @@ def set_receivable_bubbled(rid, pk):
     _save_flag("receivables", rid, "last_bubbled", pk)
 
 
+def list_receivable_receipts(rule_id=None):
+    """v1.36：收款处理记录（含合同名），按实际收款日期倒序。"""
+    sql = ("SELECT rr.*, r.name AS rule_name FROM receivable_receipts rr "
+           "LEFT JOIN receivables r ON r.id=rr.rule_id WHERE 1=1")
+    params = []
+    if rule_id:
+        sql += " AND rr.rule_id=?"
+        params.append(rule_id)
+    sql += " ORDER BY rr.received_date DESC, rr.id DESC"
+    return query(sql, params)
+
+
+def save_receivable_receipt(data):
+    """v1.36：保存收款处理（实际收款日期+备注），并标记该期已收不再提醒。
+    received_date 必填且必须是合法 YYYY-MM-DD，否则抛 ValueError。
+    """
+    try:
+        rid = int(data.get("rule_id") or 0)
+    except (TypeError, ValueError):
+        raise ValueError("收款合同无效")
+    if rid <= 0:
+        raise ValueError("收款合同无效")
+    pk = str(data.get("period_key") or "").strip()
+    if not pk:
+        raise ValueError("收款期次无效")
+    rdate = str(data.get("received_date") or "").strip()
+    if not rdate:
+        raise ValueError("请填写实际收款日期")
+    try:
+        datetime.strptime(rdate, "%Y-%m-%d")
+    except ValueError:
+        raise ValueError("收款日期不是有效日期：" + rdate)
+    note = str(data.get("note") or "").strip()[:500]
+
+    conn = connect()
+    try:
+        rem = _row_of(conn, "receivables", rid)
+        if not rem or rem.get("deleted_at"):
+            raise ValueError("收款合同不存在")
+        rem["dates"] = _rule_dates("receivable_dates", rid)
+        items = due_items(rem)
+        item = next((it for it in items if it["key"] == pk), None)
+        due_date = str(data.get("due_date") or (item["date"] if item else "")).strip()
+        amount = float(item["amount"]) if item else 0.0
+        old = conn.execute("SELECT id FROM receivable_receipts WHERE rule_id=? AND period_key=?",
+                           (rid, pk)).fetchone()
+        ts = now()
+        if old:
+            conn.execute(
+                "UPDATE receivable_receipts SET due_date=?,amount=?,received_date=?,note=?,updated_at=? WHERE id=?",
+                (due_date, amount, rdate, note, ts, old["id"]))
+            action = "修改收款"
+        else:
+            conn.execute(
+                "INSERT INTO receivable_receipts"
+                "(rule_id,period_key,due_date,amount,received_date,note,created_at,updated_at) "
+                "VALUES(?,?,?,?,?,?,?,?)",
+                (rid, pk, due_date, amount, rdate, note, ts, ts))
+            action = "收款处理"
+        s = _notified_set(rem.get("last_notified"))
+        s.add(pk)
+        val = next(iter(s)) if len(s) == 1 else json.dumps(sorted(s), ensure_ascii=False)
+        conn.execute("UPDATE receivables SET last_notified=? WHERE id=?", (val, rid))
+        detail = "期次 %s · 实际收款日期：%s%s" % (
+            due_date or pk, rdate, (" · 备注：" + note) if note else "")
+        log_event(conn, "收款", action, "收款合同「%s」" % rem.get("name", ""), detail,
+                  target_id=str(rid))
+        conn.commit()
+        return {"ok": True, "rule_id": rid, "period_key": pk, "received_date": rdate}
+    finally:
+        conn.close()
+
+
 def set_contract_notified(kind, rid, key):
     """合同到期提醒只弹一次；合同到期日变化后会重新提醒。"""
     table = "reminders" if kind == "reminder" else "receivables"
@@ -830,6 +918,7 @@ def get_meta():
         "summaryWords": query("SELECT id,word,category_id,use_count FROM summary_words ORDER BY use_count DESC, word"),
         "reminders": _load_rules("reminders", "reminder_dates", today),
         "receivables": _load_rules("receivables", "receivable_dates", today),
+        "receivableReceipts": list_receivable_receipts(),  # v1.36：收款处理记录
         "recordPayDue": record_pay_due_items(today),  # v1.35：记录级付款提醒
         "trashCount": len(list_trash()) + len(list_trash_rules()),
         "status": STATUS,
@@ -1755,6 +1844,8 @@ def _delete_rule(table, dates_table, rid):
     try:
         old = _row_of(conn, table, rid)
         conn.execute("DELETE FROM %s WHERE reminder_id=?" % dates_table, (rid,))
+        if table == "receivables":
+            conn.execute("DELETE FROM receivable_receipts WHERE rule_id=?", (rid,))
         conn.execute("DELETE FROM %s WHERE id=?" % table, (rid,))
         if old:
             log_event(conn, module, "彻底删除",

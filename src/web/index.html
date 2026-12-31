@@ -134,6 +134,11 @@
           <div class="section-h"><h2>收款合同 <span class="muted small" id="rcvCount"></span></h2></div>
           <div class="section-b" id="rcvList"></div>
         </div>
+        <!-- v1.36：已收款记录与补录 -->
+        <div class="section">
+          <div class="section-h"><h2>已收款记录 <span class="muted small" id="rcvReceiptCount"></span></h2><button class="btn sm primary" onclick="Receipt.open()">+ 收款处理 / 补录</button></div>
+          <div class="section-b" id="rcvReceiptList"></div>
+        </div>
       </div>
 
       <!-- 资产管理（v1.16：字段参照固定资产明细表） -->
@@ -549,6 +554,27 @@
     <div class="modal-f">
       <button class="btn" onclick="Receive.closeForm()">取消</button>
       <button class="btn primary" onclick="Receive.save()">保存</button>
+    </div>
+  </div>
+</div>
+
+<!-- v1.36：收款处理窗口（实际收款日期 + 备注） -->
+<div class="modal-mask" id="receiptModal">
+  <div class="modal" style="width:500px">
+    <div class="modal-h"><h3 id="receiptModalTitle">收款处理</h3><button class="btn sm" onclick="Receipt.close()">✕</button></div>
+    <div class="modal-b">
+      <div class="hint-box" id="rpHint"></div>
+      <div class="form-grid" style="margin-top:12px">
+        <div class="field full" id="rpRuleWrap" style="display:none"><label>收款合同 *</label><select id="rpRule" onchange="Receipt.onRuleChange()"></select></div>
+        <div class="field full" id="rpPeriodWrap" style="display:none"><label>收款期次 *</label><select id="rpPeriod" onchange="Receipt.onPeriodChange()"></select></div>
+        <div class="field full"><label>本期信息</label><div class="small muted" id="rpDueInfo" style="padding:6px 0">—</div></div>
+        <div class="field"><label>实际收款日期 *</label><input type="date" id="rpDate"></div>
+        <div class="field full"><label>备注（选填）</label><input id="rpNote" placeholder="如：流水号 / 凭证说明"></div>
+      </div>
+    </div>
+    <div class="modal-f">
+      <button class="btn" onclick="Receipt.close()">取消</button>
+      <button class="btn primary" id="rpSubmit" onclick="Receipt.save()">确认收款</button>
     </div>
   </div>
 </div>

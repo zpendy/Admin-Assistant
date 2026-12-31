@@ -23,6 +23,7 @@ var CATS = [];
 var WORDS = [];
 var REMINDERS = [];
 var RECEIVABLES = [];
+var RECEIPTS = [];        // v1.36：收款处理记录（实际收款日期+备注）
 var allRecords = [];
 var BATCHES = [];          // v1.13：批量变更清单（名称 = 当时勾选的汇总金额）
 var SAVED_LISTS = [];      // v1.14：已保存的筛选条件列表（页签）
@@ -259,7 +260,9 @@ var App = {
   applyMeta: function(meta){
     CATS=meta.categories||[]; WORDS=meta.summaryWords||[];
     REMINDERS=meta.reminders||[]; RECEIVABLES=meta.receivables||[];
+    RECEIPTS=meta.receivableReceipts||[];
     RECORDPAYDUE=meta.recordPayDue||[];
+    if(typeof Receipt!=='undefined' && Receipt.render) Receipt.render();
     if(meta.status) STATUS=meta.status;
     App.updateTrashBadge(meta.trashCount||0);
     App.updateDashboardBadge(Dashboard.reminderCount());
@@ -517,7 +520,7 @@ var Dashboard = {
         var cyc=r.cycle_type==='dates'?('设定日期（多次）· 本期 '+it.date):Dashboard.cycleText(r);
         var btn=action==='pay'
           ? '<button class="btn sm pay-btn" onclick="Dashboard.goPay(this,'+r.id+','+amt+',\''+it.date+'\',\''+it.key+'\')">去记账</button>'
-          : '<button class="btn sm recv-btn" onclick="Dashboard.goReceive(this,'+r.id+',\''+it.key+'\')">确认收款</button>';
+          : '<button class="btn sm recv-btn" onclick="Receipt.open(this,'+r.id+',\''+it.key+'\')">收款处理</button>';
         html+='<div class="todo-group"><h3>'+label+' · '+esc(r.name)+'</h3>'+
           '<div class="todo-item"><div><div class="t1">'+esc(r.name)+' · 预计 '+it.date+
           (amt?' · '+money(amt):'')+'</div>'+
@@ -552,15 +555,9 @@ var Dashboard = {
       App.reloadMeta().then(function(){ Dashboard.refresh(); });
     });
   },
-  // 收款：点击「确认收款」即把该期标记为已收，按钮立即禁用，杜绝重复
+  // v1.36：收款改为弹「收款处理」窗口填写实际收款日期，见 Receipt.open
   goReceive: function(btn, id, key){
-    if(!btn || btn.disabled) return;
-    btn.disabled=true;
-    API.post('/api/receivable/handled',{id:id,key:key||''}).then(function(res){
-      if(!res.ok){ btn.disabled=false; toast('处理失败，请重试'); return; }
-      toast('已确认收款');
-      App.reloadMeta().then(function(){ Dashboard.refresh(); });
-    });
+    Receipt.open(btn, id, key);
   },
   nextDue: function(r){
     var now=new Date(), day=Number(r.day)||1, y=now.getFullYear(), m=now.getMonth();
@@ -1771,17 +1768,21 @@ function renderRuleList(list, countId, listId, uiName, withCat){
   var verb=withCat?'付款':'收款';
   document.getElementById(listId).innerHTML=list.length?list.map(function(r){
     var cat=withCat?CATS.find(function(c){return c.id===r.category_id;}):null;
+    var doneCnt=withCat?0:RECEIPTS.filter(function(x){return x.rule_id===r.id;}).length;
     return '<div class="todo-item"><div><div class="t1">'+esc(r.name)+' '+
       (withCat?'<span class="tag">'+(cat?esc(cat.name):'')+'</span> ':'')+
-      (r.payer?'<span class="tag">'+esc(r.payer)+'</span> ':'')+ruleStatus(r)+'</div>'+
+      (r.payer?'<span class="tag">'+esc(r.payer)+'</span> ':'')+
+      (doneCnt?'<span class="tag">已收'+doneCnt+'期</span> ':'')+ruleStatus(r)+'</div>'+
       '<div class="t2">'+Dashboard.cycleText(r)+' · 下次'+verb+' '+(r.next_due||'—')+
       ' · 提前'+r.ahead_days+'天'+
       (r.cycle_type!=='dates' && r.amount?' · '+verb+'金额 '+money(r.amount):'')+
       (r.summary?' · 预填摘要：'+esc(r.summary):'')+(r.note?' · 备注：'+esc(r.note):'')+'</div>'+
       ruleContract(r)+'</div>'+
       '<div><button class="btn sm" onclick="'+uiName+'.openForm('+r.id+')">编辑</button> '+
+      (withCat?'':'<button class="btn sm" onclick="Receipt.open(null,'+r.id+')">收款处理</button> ')+
       '<button class="btn sm danger" onclick="'+uiName+'.del('+r.id+')">删除</button></div></div>';
   }).join(''):'<div class="muted small">暂无'+(withCat?'周期任务':'收款合同')+'，点右上按钮添加。</div>';
+  if(!withCat && typeof Receipt!=='undefined') Receipt.render();
 }
 
 /* ============ 周期付款 / 收款规则表单（共用工厂） ============ */
@@ -1919,6 +1920,193 @@ var Receive = makeRule({
   list:function(){return RECEIVABLES;}
 });
 var Cycle = { render:function(){ Reminder.render(); } };
+
+/* ============ v1.36：收款处理窗口（实际收款日期 + 备注） ============ */
+var Receipt = {
+  _ruleId: null,
+  _periodKey: null,
+  _dueDate: '',
+  _mode: 'dashboard',
+  _pad: function(n){ return String(n).padStart(2,'0'); },
+  _lastDay: function(y,m){ return new Date(y,m,0).getDate(); },
+  // 该合同可选的收款期次：已有收款记录 + 提醒期次 + 近 12 个月/8 季度/5 年历史期次（供补录）
+  periods: function(ruleId){
+    var r=RECEIVABLES.find(function(x){return x.id===ruleId;});
+    if(!r) return [];
+    var list=[], seen={};
+    function add(key,due,amount){
+      if(!key || seen[key]) return;
+      seen[key]=1;
+      list.push({key:key,due_date:due||'',amount:Number(amount||0)});
+    }
+    RECEIPTS.filter(function(x){return x.rule_id===ruleId;}).forEach(function(x){
+      add(x.period_key,x.due_date,x.amount);
+    });
+    (r.due_items||[]).forEach(function(it){ add(it.key,it.date,it.amount); });
+    if(r.cycle_type!=='dates' && r.cycle_type!=='specific'){
+      var now=new Date(), day=Number(r.day)||1, i, y, m, key, ds;
+      if(r.cycle_type==='monthly'){
+        for(i=0;i<12;i++){
+          var d=new Date(now.getFullYear(),now.getMonth()-i,1);
+          y=d.getFullYear(); m=d.getMonth()+1; key=y+'-'+m;
+          ds=y+'-'+Receipt._pad(m)+'-'+Receipt._pad(Math.min(day,Receipt._lastDay(y,m)));
+          add(key,ds,r.amount);
+        }
+      }else if(r.cycle_type==='quarterly'){
+        for(i=0;i<8;i++){
+          var dq=new Date(now.getFullYear(),now.getMonth()-i*3,1);
+          y=dq.getFullYear(); m=dq.getMonth()+1; var q=Math.floor((m-1)/3)+1;
+          key=y+'-Q'+q; var qm=(q-1)*3+1;
+          ds=y+'-'+Receipt._pad(qm)+'-'+Receipt._pad(Math.min(day,Receipt._lastDay(y,qm)));
+          add(key,ds,r.amount);
+        }
+      }else if(r.cycle_type==='yearly'){
+        for(i=0;i<5;i++){
+          y=now.getFullYear()-i; m=Number(r.month)||1; key=String(y);
+          ds=y+'-'+Receipt._pad(m)+'-'+Receipt._pad(Math.min(day,Receipt._lastDay(y,m)));
+          add(key,ds,r.amount);
+        }
+      }
+    }
+    list.sort(function(a,b){return (b.due_date||b.key).localeCompare(a.due_date||a.key);});
+    return list;
+  },
+  fillRules: function(selected){
+    var sel=document.getElementById('rpRule');
+    sel.innerHTML=RECEIVABLES.map(function(r){
+      return '<option value="'+r.id+'">'+esc(r.name)+'</option>';
+    }).join('');
+    if(selected) sel.value=String(selected);
+  },
+  fillPeriods: function(ruleId, preferred){
+    var sel=document.getElementById('rpPeriod');
+    var list=Receipt.periods(ruleId);
+    sel.innerHTML=list.length?list.map(function(p){
+      return '<option value="'+esc(p.key)+'">'+
+        (p.due_date?esc(p.due_date):esc(p.key))+' 期'+(p.amount?' · '+money(p.amount):'')+'</option>';
+    }).join(''):'<option value="">（该合同暂无可选期次）</option>';
+    if(preferred){
+      var hit=list.find(function(p){return p.key===preferred;});
+      if(hit) sel.value=preferred;
+    }
+    Receipt.onPeriodChange();
+  },
+  onRuleChange: function(){
+    var rid=Number(document.getElementById('rpRule').value)||0;
+    Receipt.fillPeriods(rid);
+  },
+  onPeriodChange: function(){
+    var rid, key;
+    if(Receipt._mode==='dashboard'){
+      rid=Receipt._ruleId; key=Receipt._periodKey;
+    }else{
+      rid=Number(document.getElementById('rpRule').value)||0;
+      key=document.getElementById('rpPeriod').value;
+    }
+    var r=RECEIVABLES.find(function(x){return x.id===rid;});
+    var p=(Receipt.periods(rid)||[]).find(function(x){return x.key===key;});
+    var info=document.getElementById('rpDueInfo');
+    if(!r || !p){ info.textContent='—'; return; }
+    info.innerHTML=esc(r.name)+
+      (p.due_date?' · 应收日期 '+esc(p.due_date):'')+
+      (p.amount?' · 应收金额 '+money(p.amount):'')+
+      (r.payer?' · 付款方 '+esc(r.payer):'');
+  },
+  // btn 为看板按钮且传入 periodKey → 固定某期；否则为收款页补录/编辑模式
+  open: function(btn, ruleId, periodKey){
+    var fixed=!!periodKey;
+    Receipt._mode=fixed?'dashboard':'manage';
+    Receipt._ruleId=Number(ruleId)||0;
+    Receipt._periodKey=periodKey||'';
+    var r=RECEIVABLES.find(function(x){return x.id===Receipt._ruleId;});
+    if(!r){ toast('未找到收款合同',true); return; }
+    document.getElementById('receiptModalTitle').textContent=fixed?'收款处理':'收款处理 / 补录';
+    document.getElementById('rpSubmit').textContent='确认收款';
+    document.getElementById('rpRuleWrap').style.display=fixed?'none':'';
+    document.getElementById('rpPeriodWrap').style.display=fixed?'none':'';
+    document.getElementById('rpHint').textContent=fixed
+      ? '登记本期实际收款日期，保存后本期不再提醒。'
+      : '可选择已收或历史期次，补录实际收款日期；已登记的期次可再次打开修改。';
+    DateSeg.set(document.getElementById('rpDate'),todayStr());
+    document.getElementById('rpNote').value='';
+    DateSeg.mark(document.getElementById('rpDate'),false);
+    if(fixed){
+      var p=(Receipt.periods(Receipt._ruleId)||[]).find(function(x){return x.key===periodKey;})||{};
+      Receipt._dueDate=p.due_date||'';
+      Receipt.onPeriodChange();
+    }else{
+      Receipt.fillRules(Receipt._ruleId);
+      Receipt.fillPeriods(Receipt._ruleId);
+    }
+    document.getElementById('receiptModal').classList.add('show');
+  },
+  edit: function(id){
+    var rec=RECEIPTS.find(function(x){return x.id===id;});
+    if(!rec){ toast('未找到收款记录',true); return; }
+    Receipt._mode='manage';
+    Receipt._ruleId=rec.rule_id;
+    Receipt._periodKey=rec.period_key;
+    document.getElementById('receiptModalTitle').textContent='修改收款记录';
+    document.getElementById('rpSubmit').textContent='保存修改';
+    document.getElementById('rpRuleWrap').style.display='';
+    document.getElementById('rpPeriodWrap').style.display='';
+    document.getElementById('rpHint').textContent='修改实际收款日期或备注，保存后同步更新记录。';
+    Receipt.fillRules(rec.rule_id);
+    Receipt.fillPeriods(rec.rule_id,rec.period_key);
+    DateSeg.set(document.getElementById('rpDate'),rec.received_date||'');
+    document.getElementById('rpNote').value=rec.note||'';
+    DateSeg.mark(document.getElementById('rpDate'),false);
+    document.getElementById('receiptModal').classList.add('show');
+  },
+  close: function(){
+    document.getElementById('receiptModal').classList.remove('show');
+  },
+  save: function(){
+    var ruleId, key, dueDate='';
+    if(Receipt._mode==='dashboard'){
+      ruleId=Receipt._ruleId; key=Receipt._periodKey; dueDate=Receipt._dueDate;
+    }else{
+      ruleId=Number(document.getElementById('rpRule').value)||0;
+      key=document.getElementById('rpPeriod').value;
+      var p=(Receipt.periods(ruleId)||[]).find(function(x){return x.key===key;});
+      dueDate=p?(p.due_date||''):'';
+    }
+    if(!ruleId || !key){ toast('请选择收款合同和期次',true); return; }
+    var dEl=document.getElementById('rpDate');
+    var chk=DateSeg.check([{el:dEl,label:'实际收款日期',required:true}]);
+    if(!chk.ok){ toast(chk.error,true); return; }
+    var btn=document.getElementById('rpSubmit');
+    btn.disabled=true;
+    API.post('/api/receivable/receipt',{
+      rule_id:ruleId, period_key:key, due_date:dueDate,
+      received_date:chk.value, note:document.getElementById('rpNote').value.trim()
+    }).then(function(res){
+      btn.disabled=false;
+      if(!res.ok){ toast(res.error||'保存失败，请重试',true); return; }
+      toast('已记录收款');
+      Receipt.close();
+      App.reloadMeta().then(function(){
+        Dashboard.refresh();
+        if(App.page==='receivable') Receive.render();
+      });
+    }).catch(function(){ btn.disabled=false; toast('保存失败，请重试',true); });
+  },
+  render: function(){
+    var cnt=document.getElementById('rcvReceiptCount');
+    var box=document.getElementById('rcvReceiptList');
+    if(!cnt || !box) return;
+    cnt.textContent='('+RECEIPTS.length+')';
+    box.innerHTML=RECEIPTS.length?RECEIPTS.map(function(x){
+      return '<div class="todo-item"><div><div class="t1">'+
+        esc(x.rule_name||('合同#'+x.rule_id))+
+        ' <span class="badge green">已收 '+esc(x.received_date)+'</span></div>'+
+        '<div class="t2">'+(x.due_date?'应收日期 '+esc(x.due_date):'期次 '+esc(x.period_key))+
+        (x.amount?' · 应收 '+money(x.amount):'')+
+        (x.note?' · 备注：'+esc(x.note):'')+'</div></div>'+
+        '<div><button class="btn sm" onclick="Receipt.edit('+x.id+')">修改</button></div></div>';
+    }).join(''):'<div class="muted small">暂无已收款记录。可在看板点「收款处理」，或在此补录历史已收期次。</div>';
+  }
+};
 
 document.getElementById('rmCycle').onchange=Reminder.toggleCycle;
 document.getElementById('rcCycle').onchange=Receive.toggleCycle;

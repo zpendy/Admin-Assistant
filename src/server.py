@@ -326,6 +326,19 @@ class Handler(BaseHTTPRequestHandler):
             elif path == "/api/receivable":
                 rid = db.save_receivable(body, body.get("id"))
                 self._json({"id": rid, "ok": True})
+            elif path == "/api/receivable/receipt":
+                # v1.36：收款处理窗口（实际收款日期+备注），保存后标记该期已收
+                try:
+                    res = db.save_receivable_receipt({
+                        "rule_id": body.get("rule_id"),
+                        "period_key": body.get("period_key"),
+                        "received_date": body.get("received_date"),
+                        "note": body.get("note"),
+                        "due_date": body.get("due_date"),
+                    })
+                    self._json(res)
+                except ValueError as e:
+                    self._json({"ok": False, "error": str(e)}, 400)
             elif path in ("/api/reminder/handled", "/api/receivable/handled"):
                 kind = "receivable" if "receivable" in path else "reminder"
                 rid = int(body.get("id") or 0)
